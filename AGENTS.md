@@ -85,6 +85,28 @@ Requirements are referenced by ID in code comments and commits (`F-64`, `FR-227`
 | `clario_ui_ux_screen_architecture_part_2_….md` | Project Coordinator portal (screen inventory, wireframes, flows) |
 | `clario_ui_ux_screen_architecture_part_3_….md` | Supervisor, Student, Examiner portals |
 
+### 4.1 OpenSpec change workflow and source-of-truth precedence
+
+`openspec/` is the change ledger; it does **not** replace `/docs`. One source of truth per fact:
+
+| Concern | Owner |
+|---|---|
+| Scope, features, FR/BR/AC, contracts, architecture, schema | `/docs` (authoritative; opsx commands never edit it) |
+| Change plan (proposal, delta specs, tasks) | `openspec/changes/<name>/` — one folder per slice |
+| Technical design | The `/docs` baseline first; `design.md` only for genuinely new decisions, citing the baseline it extends |
+| Shipped-behavior index | `openspec/specs/<domain>/` — ID-anchored one-liners, grown bottom-up on archive |
+| Verification gate, release prose, continuity | `/check verify` + `/test`, `/document`, `thoughts/ledgers/` (unchanged) |
+
+**Precedence:** `/docs` > `openspec/` > chat history. If an artifact needs a decision the baseline does not contain, stop and propose the `/docs` update first — never invent requirement IDs or silently diverge.
+
+**Change lifecycle:** `opsx-explore`/`opsx-propose` → `opsx-apply` → `/check verify` + `/test` → `opsx-sync` → archive. Archiving is forbidden until `/check verify` passes; the archive merges delta specs into `openspec/specs/`.
+
+**ID rules:** every delta requirement heading carries an existing `[FR-xxx]` ID; new behavior is first minted in `docs/consolidated_functional_requirements.md` plus a traceability-matrix row. Keep `openspec/specs/` entries to a one-line SHALL + `_Source:_` pointer — never paste FR/BR/AC body text.
+
+**Command map:** `opsx-explore`/`opsx-propose` supersede `/write-spec` + the `/slice` Phase-A loop; `opsx-apply` supersedes the `/slice` build phases; `opsx-sync`/`opsx-archive` supersede the spec-status part of `/sync`. `/check`, `/test`, `/document`, `/sync`, `/scope` remain as-is.
+
+**Path note:** the stage-oriented workflow described by the global (`~/.config/opencode`) commands uses `docs/01-discovery`…`05-verification`, `docs/04-specs/`, and `.ai/memory/`; **none of those paths exist in this repo**. Canonical equivalents here: the flat `/docs` files in the tables above and `thoughts/ledgers/` for session continuity.
+
 ## 5. Commands (same order as CI, `.github/workflows/ci.yml`)
 
 ```bash

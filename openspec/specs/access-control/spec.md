@@ -1,0 +1,49 @@
+# Access Control Specification
+
+## Purpose
+
+Behavioral index for role and scope-based access control (F-66) as implemented
+by the PostgreSQL RLS tenant boundary and the five-gate policy enforcement point
+in `backend/src/modules/access-control`. The normative requirements, acceptance
+criteria and business rules live in `/docs`; this file records only what shipped
+and points back by ID. Seeded as the OpenSpec pilot from Slice 1.
+
+Remediation items from the Slice 1 review are tracked in
+`docs/audits/slice1-security-audit.md`; this index records intended shipped
+behavior, not audit sign-off.
+
+## Requirements
+
+### Requirement: [FR-229] Mandatory tenant isolation
+The system SHALL verify that every queried, mutated or retrieved record belongs
+to the actor's institution, enforced by forced RLS and the request PEP.
+
+#### Scenario: Cross-tenant record denied (AC-F66-01)
+- **WHEN** an actor supplies a record ID belonging to another institution
+- **THEN** the request is blocked before any data is returned
+
+_Source: `docs/clario_mvp_feature_specification5.md` §F-66 · AC-F66-01 · BR-01, SEC-09 · code: `backend/src/modules/access-control`, `backend/src/infrastructure/database/tenant-transaction.ts`_
+
+### Requirement: [FR-230] Scope and assignment isolation
+In addition to tenant isolation, the system SHALL enforce role, programme,
+session, project, group and assignment boundaries for every actor.
+
+#### Scenario: Out-of-scope project or programme denied (AC-F66-02)
+- **WHEN** a supervisor, examiner, coordinator or student requests a project or programme outside their active assignment scope
+- **THEN** the request is blocked with 403 Forbidden
+
+#### Scenario: Confidential academic records stay hidden (BR-25)
+- **WHEN** an Institutional or Platform Admin requests confidential project documents, feedback, discussions or grades outside their permitted scope
+- **THEN** the request is denied before any data is returned
+
+_Source: `docs/clario_mvp_feature_specification5.md` §F-66 · AC-F66-02 · BR-02, BR-03, BR-25, SEC-10..SEC-16 · code: `backend/src/modules/access-control/pep.policy.ts`_
+
+### Requirement: [FR-231] Deny and log unauthorized attempts
+The system SHALL block unauthorized cross-boundary access before returning data
+and SHALL record it as a security event.
+
+#### Scenario: Unauthorized attempt is audited
+- **WHEN** a tenant, programme or project boundary check fails
+- **THEN** the system returns 403 without leaking the record's existence and records a security event for F-82
+
+_Source: `docs/clario_mvp_feature_specification5.md` §F-66 · FR-231 · NFR-AUD, F-82 · code: `backend/src/modules/access-control/pep.middleware.ts`_

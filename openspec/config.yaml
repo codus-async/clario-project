@@ -1,0 +1,58 @@
+schema: spec-driven
+
+# Project context (shown to the AI when creating artifacts).
+context: |
+  Clario is a multi-tenant SaaS for the final-year project lifecycle in
+  Nigerian tertiary institutions. Monorepo layout: /backend (Express 5 + TS,
+  Prisma, PostgreSQL 16 with forced RLS, Redis/BullMQ), /client (Next.js 16
+  App Router), /shared (@clario/shared-contracts Zod schemas).
+
+  AUTHORITATIVE REQUIREMENTS LIVE IN /docs — never restate FR/BR/AC content in
+  artifacts. Cite the IDs and file anchors instead:
+    - docs/features.md                              F-01..F-83 feature catalogue
+    - docs/consolidated_functional_requirements.md  FR-001..FR-290
+    - docs/consolidated_acceptance_criteria.md      AC-* test criteria
+    - docs/clario_mvp_business_rules_and_end_to_end_workflows.md   BR-* rules
+    - docs/clario_mvp_rest_and_openapi_contract_specification.md   API contract
+    - docs/clario_mvp_system_design_and_architecture.md            design baseline
+    - docs/clario_mvp_implementation_defaults.md                   approved defaults
+    - docs/clario_mvp_traceability_matrix.md        F <-> FR <-> BR <-> AC map
+    - docs/clario_mvp_open_decisions_and_risk_register.md          OD-* decisions
+    - docs/clario_mvp_schema.sql                    authoritative physical schema
+
+  Invariants (details in the repo AGENTS.md; never bypass):
+    - Institution tenant isolation via forced PostgreSQL RLS, bound through
+      withTenantTransaction() (SET LOCAL GUCs + SET LOCAL ROLE clario_app_role).
+    - UTC persistence, Africa/Lagos (APP_TIMEZONE) evaluation and display.
+    - Money as integer kobo only (never floats or decimal naira).
+    - Grading/penalty arithmetic in NUMERIC(10,4); ROUND_HALF_UP at the end.
+    - Append-only audit_logs (hash chain, tamper-protection trigger).
+    - External side effects go through the transactional outbox (BullMQ relay).
+
+  Indexing boundary: openspec/specs/ indexes FR-bearing behavior that has
+  shipped, bottom-up, as one SHALL plus a _Source: pointer per requirement.
+  Platform infrastructure without a feature-level FR — institution timezone
+  evaluation (BR-NEW-01), the transactional outbox (F-71 plumbing), RFC 9457
+  error envelopes and request-context correlation — is intentionally not
+  indexed; it stays in /docs architecture and AGENTS.md §3. Partial or inert
+  slices carry a _Note: line stating what has not shipped yet.
+
+  Conflict rule: /docs wins over openspec/, which wins over chat history. If an
+  artifact needs a decision the baseline does not contain, stop and propose the
+  /docs update before writing code.
+
+rules:
+  proposal:
+    - Cite the F-* feature and FR-* IDs this change implements, or the new FR IDs it requires (mint them in /docs first).
+    - Name the /docs baseline files the change extends; do not duplicate their content.
+    - Include an explicit Non-goals section and keep the proposal under 500 words.
+  specs:
+    - Every requirement heading must carry an existing [FR-xxx] ID.
+    - Delta specs describe only ADDED/MODIFIED/REMOVED behavior, never full restatements of /docs requirements.
+    - Reference the AC-* IDs and BR-* rules that govern each scenario; do not copy their text.
+  design:
+    - Only write design.md when docs/clario_mvp_system_design_and_architecture.md and docs/clario_mvp_implementation_defaults.md do not already decide the matter; otherwise link to them.
+    - If a genuinely new decision is needed, propose the /docs update rather than silently diverging.
+  tasks:
+    - Each task must map to one or more AC-* IDs from docs/consolidated_acceptance_criteria.md.
+    - Mark tasks complete only after the acceptance criteria they cite are demonstrably met.
