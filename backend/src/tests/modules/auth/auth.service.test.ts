@@ -1082,7 +1082,7 @@ describe("AuthService.assertMfaSatisfied", () => {
 
     const error = expectThrownCode(
       () => fixture.service.assertMfaSatisfied(context),
-      ERROR_CODES.MFA_CHALLENGE_REQUIRED,
+      ERROR_CODES.MFA_ENROLLMENT_REQUIRED,
     );
     expect(error.status).toBe(403);
   });
@@ -1095,7 +1095,7 @@ describe("AuthService.assertMfaSatisfied", () => {
     expect(context.mfaRequired).toBe(true);
     expectThrownCode(
       () => fixture.service.assertMfaSatisfied(context),
-      ERROR_CODES.MFA_CHALLENGE_REQUIRED,
+      ERROR_CODES.MFA_ENROLLMENT_REQUIRED,
     );
   });
 
@@ -1127,7 +1127,7 @@ describe("AuthService.assertMfaSatisfied", () => {
     expect(context.mfaRequired).toBe(true);
     expectThrownCode(
       () => fixture.service.assertMfaSatisfied(context),
-      ERROR_CODES.MFA_CHALLENGE_REQUIRED,
+      ERROR_CODES.MFA_ENROLLMENT_REQUIRED,
     );
   });
 
@@ -1164,7 +1164,7 @@ describe("AuthService.assertMfaSatisfied", () => {
     expect(context.mfaRequired).toBe(true);
     expectThrownCode(
       () => fixture.service.assertMfaSatisfied(context),
-      ERROR_CODES.MFA_CHALLENGE_REQUIRED,
+      ERROR_CODES.MFA_ENROLLMENT_REQUIRED,
     );
   });
 });
@@ -1233,16 +1233,23 @@ describe("AuthService.enrollMfa", () => {
     expect(rowOf(fixture, login.sessionId).mfaVerified).toBe(false);
   });
 
-  it("issues a fresh pair when enrollment repeats before verification", async () => {
+  it("refuses a second enrollment before verification", async () => {
     const fixture = seededFixture();
     const login = await fixture.service.login(LOGIN_PAYLOAD);
     const first = await fixture.service.enrollMfa(login.sessionId);
-    const second = await fixture.service.enrollMfa(login.sessionId);
+    const digestsAfterFirst = fixture.mfa.digestsOf(USER_ID);
 
-    expect(second.secret).not.toBe(first.secret);
-    expect(second.recoveryCodes).not.toEqual(first.recoveryCodes);
-    // The first pair is voided, not accumulated.
-    expect(fixture.mfa.digestsOf(USER_ID)).toHaveLength(10);
+    // Once the account is enrolled, the pair already issued is final: a
+    // second call must not silently void it and re-bind the seed.
+    await expectAppError(
+      () => fixture.service.enrollMfa(login.sessionId),
+      ERROR_CODES.VALIDATION_ERROR,
+    );
+
+    // The first pair is still exactly what storage holds.
+    expect(fixture.mfa.digestsOf(USER_ID)).toEqual(digestsAfterFirst);
+    expect(first.recoveryCodes).toHaveLength(10);
+    expect(stateOf(fixture, login.sessionId).mfaEnrolled).toBe(true);
   });
 
   it("refuses to re-bind the authenticator after the challenge is answered", async () => {
@@ -1258,6 +1265,75 @@ describe("AuthService.enrollMfa", () => {
       () => fixture.service.enrollMfa(login.sessionId),
       ERROR_CODES.VALIDATION_ERROR,
     );
+  });
+
+  it("refuses to re-enroll an account that is already enrolled", async () => {
+    const fixture = createFakeAuthFixture();
+    const adminId = "99999999-9999-4999-8999-999999999999";
+    fixture.users.users.push({
+      id: adminId,
+      institutionId: null,
+      isPlatformAdmin: true,
+      fullName: "Platform Admin",
+      email: "admin@clario.app",
+      institutionalIdNumber: null,
+      accountStatus: "ACTIVE",
+      passwordHash: `fake-argon2id$${PASSWORD}`,
+      mfaRequired: true,
+      mfaEnrolled: false,
+    });
+    // The account already carries enrollment material in storage; the write
+    // itself flips users.mfa_enrolled, exactly like the real adapter.
+    await fixture.mfa.enroll({
+      userId: adminId,
+      secret: "MFRGGZDFMZTWQ2LK",
+      recoveryCodeHashes: ["digest-a", "digest-b"],
+      now: new Date(),
+    });
+
+    // The login still yields a PRE_MFA session: enrolled, not yet challenged.
+    const login = await fixture.service.login({
+      identifier: "admin@clario.app",
+      password: PASSWORD,
+      ip: "198.51.100.7",
+    });
+    expect(login.state.mfaEnrolled).toBe(true);
+    expect(login.state.mfaVerified).toBe(false);
+
+    await expectAppError(
+      () => fixture.service.enrollMfa(login.sessionId),
+      ERROR_CODES.VALIDATION_ERROR,
+    );
+
+    // Nothing was rebound: the stored seed/digests are exactly as seeded.
+    expect(fixture.mfa.digestsOf(adminId)).toEqual(["digest-a", "digest-b"]);
+    expect(stateOf(fixture, login.sessionId).mfaEnrolled).toBe(true);
+    expect(rowOf(fixture, login.sessionId).mfaVerified).toBe(false);
+  });
+
+  it("lets exactly one of two concurrent enrollments win the fenced write", async () => {
+    const fixture = seededFixture();
+    const login = await fixture.service.login(LOGIN_PAYLOAD);
+
+    const results = await Promise.allSettled([
+      fixture.service.enrollMfa(login.sessionId),
+      fixture.service.enrollMfa(login.sessionId),
+    ]);
+
+    const fulfilled = results.filter((result) => result.status === "fulfilled");
+    const rejected = results.filter((result) => result.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+
+    // The loser is told the account is enrolled — never "no longer active".
+    const error = (rejected[0] as PromiseRejectedResult).reason as AppError;
+    expect(error.code).toBe(ERROR_CODES.VALIDATION_ERROR);
+
+    // Exactly one seed write reached storage, and it is the pair the winner
+    // returned; the session reflects the enrollment.
+    expect(fixture.mfa.enrollWrites).toBe(1);
+    expect(fixture.mfa.digestsOf(USER_ID)).toHaveLength(10);
+    expect(stateOf(fixture, login.sessionId).mfaEnrolled).toBe(true);
   });
 
   it("reports a vanished or deactivated account as UNAUTHENTICATED", async () => {
@@ -1717,6 +1793,50 @@ describe("AuthService.updateSessionContext", () => {
         }),
       ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
     );
+  });
+
+  it("refuses an admin→non-admin role switch (BR-25, M-10)", async () => {
+    const fixture = seededFixture([
+      RoleCode.INSTITUTIONAL_ADMIN,
+      RoleCode.PROJECT_SUPERVISOR,
+    ]);
+    const login = await fixture.service.login({
+      ...LOGIN_PAYLOAD,
+      activeRoleHeader: RoleCode.INSTITUTIONAL_ADMIN,
+    });
+    expect(login.state.activeRole).toBe(RoleCode.INSTITUTIONAL_ADMIN);
+
+    // The account holds the supervisor role, but BR-25 keys on the full
+    // assigned set: an admin account never mints a non-admin context.
+    await expectAppError(
+      () =>
+        fixture.service.updateSessionContext({
+          sessionId: login.sessionId,
+          targetRole: RoleCode.PROJECT_SUPERVISOR,
+        }),
+      ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
+    );
+    expect(stateOf(fixture, login.sessionId).activeRole).toBe(
+      RoleCode.INSTITUTIONAL_ADMIN,
+    );
+    expect(rowOf(fixture, login.sessionId).activeRole).toBe(
+      RoleCode.INSTITUTIONAL_ADMIN,
+    );
+
+    // Non-admin dual-role accounts keep switching freely (AC-F14-01).
+    const academic = seededFixture([
+      RoleCode.PROJECT_SUPERVISOR,
+      RoleCode.PROJECT_EXAMINER,
+    ]);
+    const academicLogin = await academic.service.login({
+      ...LOGIN_PAYLOAD,
+      activeRoleHeader: RoleCode.PROJECT_SUPERVISOR,
+    });
+    const switched = await academic.service.updateSessionContext({
+      sessionId: academicLogin.sessionId,
+      targetRole: RoleCode.PROJECT_EXAMINER,
+    });
+    expect(switched.activeRole).toBe(RoleCode.PROJECT_EXAMINER);
   });
 
   it("rejects an appointment id supplied for a non-coordinator target", async () => {

@@ -38,6 +38,8 @@ export interface SessionState {
   assignedRoles: RoleCode[];
   activeRole: RoleCode;
   mfaRequired: boolean;
+  /** Account-level MFA policy (user.mfaRequired), independent of the active role (F-65). */
+  mfaRequiredByPolicy?: boolean;
   mfaEnrolled: boolean;
   mfaVerified: boolean;
   coordinatorAppointments: CoordinatorScopeContext[];

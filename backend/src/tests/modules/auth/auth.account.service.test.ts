@@ -54,6 +54,7 @@ describe("AccountService.activate", () => {
     const result = await fixture.accountService.activate({
       token: INVITATION_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     expect(result.accountStatus).toBe("ACTIVE");
@@ -74,6 +75,7 @@ describe("AccountService.activate", () => {
     await fixture.accountService.activate({
       token: INVITATION_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     const error = await expectAppError(
@@ -81,6 +83,7 @@ describe("AccountService.activate", () => {
         fixture.accountService.activate({
           token: INVITATION_TOKEN,
           password: "Another-Strong-Passphrase-42!",
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.VALIDATION_ERROR,
     );
@@ -99,6 +102,7 @@ describe("AccountService.activate", () => {
         fixture.accountService.activate({
           token: "not-a-real-token",
           password: NEW_PASSWORD,
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.VALIDATION_ERROR,
     );
@@ -116,6 +120,7 @@ describe("AccountService.activate", () => {
         fixture.accountService.activate({
           token: INVITATION_TOKEN,
           password: NEW_PASSWORD,
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.VALIDATION_ERROR,
     );
@@ -130,6 +135,7 @@ describe("AccountService.activate", () => {
         fixture.accountService.activate({
           token: INVITATION_TOKEN,
           password: "Short1!",
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.VALIDATION_ERROR,
     );
@@ -146,6 +152,7 @@ describe("AccountService.activate", () => {
         fixture.accountService.activate({
           token: INVITATION_TOKEN,
           password: "Password1234!",
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.COMPROMISED_OR_WEAK_PASSWORD,
     );
@@ -160,6 +167,7 @@ describe("AccountService.activate", () => {
     const result = await fixture.accountService.activate({
       token: INVITATION_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     expect(result.mfaRequired).toBe(true);
@@ -173,6 +181,7 @@ describe("AccountService.activate", () => {
     const result = await fixture.accountService.activate({
       token: INVITATION_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     expect(result.mfaRequired).toBe(true);
@@ -185,6 +194,7 @@ describe("AccountService.activate", () => {
     const result = await fixture.accountService.activate({
       token: INVITATION_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     expect(result.mfaRequired).toBe(false);
@@ -200,6 +210,7 @@ describe("AccountService.activate", () => {
     const result = await fixture.accountService.activate({
       token: INVITATION_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     expect(result.mfaRequired).toBe(true);
@@ -227,6 +238,7 @@ describe("AccountService.activate", () => {
           fixture.accountService.activate({
             token: INVITATION_TOKEN,
             password: NEW_PASSWORD,
+            ip: "127.0.0.1"
           }),
         ERROR_CODES.VALIDATION_ERROR,
       );
@@ -252,6 +264,7 @@ describe("AccountService.requestPasswordReset", () => {
     await fixture.accountService.requestPasswordReset({
       identifier: "tunde.adewale@unilag.edu.ng",
       institutionCode: "UNILAG",
+      ip: "127.0.0.1"
     });
 
     expect(fixture.accounts.issuedResets).toHaveLength(1);
@@ -268,6 +281,7 @@ describe("AccountService.requestPasswordReset", () => {
     await expect(
       fixture.accountService.requestPasswordReset({
         identifier: "nobody@unilag.edu.ng",
+        ip: "127.0.0.1"
       }),
     ).resolves.toBeUndefined();
 
@@ -279,6 +293,7 @@ describe("AccountService.requestPasswordReset", () => {
 
     await fixture.accountService.requestPasswordReset({
       identifier: "tunde.adewale@unilag.edu.ng",
+      ip: "127.0.0.1"
     });
 
     expect(fixture.accounts.issuedResets).toHaveLength(0);
@@ -290,6 +305,7 @@ describe("AccountService.requestPasswordReset", () => {
     await fixture.accountService.requestPasswordReset({
       identifier: "tunde.adewale@unilag.edu.ng",
       institutionCode: "UNKNOWN",
+      ip: "127.0.0.1"
     });
 
     expect(fixture.accounts.issuedResets).toHaveLength(0);
@@ -354,6 +370,7 @@ describe("AccountService.resetPassword", () => {
     await fixture.accountService.resetPassword({
       token: PASSWORD_RESET_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     expect(fixture.accounts.accounts[0]?.passwordHash).toBe(
@@ -396,6 +413,7 @@ describe("AccountService.resetPassword", () => {
     await fixture.accountService.resetPassword({
       token: PASSWORD_RESET_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     // The stored hash changed *and* the session was revoked: there is no
@@ -413,6 +431,7 @@ describe("AccountService.resetPassword", () => {
     await fixture.accountService.resetPassword({
       token: PASSWORD_RESET_TOKEN,
       password: NEW_PASSWORD,
+      ip: "127.0.0.1"
     });
 
     const error = await expectAppError(
@@ -420,6 +439,7 @@ describe("AccountService.resetPassword", () => {
         fixture.accountService.resetPassword({
           token: PASSWORD_RESET_TOKEN,
           password: "Another-Strong-Passphrase-42!",
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.VALIDATION_ERROR,
     );
@@ -438,6 +458,7 @@ describe("AccountService.resetPassword", () => {
         fixture.accountService.resetPassword({
           token: PASSWORD_RESET_TOKEN,
           password: NEW_PASSWORD,
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.VALIDATION_ERROR,
     );
@@ -452,6 +473,7 @@ describe("AccountService.resetPassword", () => {
         fixture.accountService.resetPassword({
           token: PASSWORD_RESET_TOKEN,
           password: "Password1234!",
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.COMPROMISED_OR_WEAK_PASSWORD,
     );
@@ -471,6 +493,7 @@ describe("AccountService.resetPassword", () => {
         fixture.accountService.resetPassword({
           token: PASSWORD_RESET_TOKEN,
           password: NEW_PASSWORD,
+          ip: "127.0.0.1"
         }),
       ERROR_CODES.SERVICE_UNAVAILABLE,
     );
@@ -531,6 +554,7 @@ describe("AccountService.resetPassword", () => {
           fixture.accountService.resetPassword({
             token: PASSWORD_RESET_TOKEN,
             password: NEW_PASSWORD,
+            ip: "127.0.0.1"
           }),
         ERROR_CODES.VALIDATION_ERROR,
       );
@@ -547,5 +571,110 @@ describe("AccountService.resetPassword", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("AccountService dispatch rate limit (H-1)", () => {
+  it("suppresses a forgot-password dispatch with the generic acknowledgement and zero outbox writes", async () => {
+    const fixture = fixtureWithAccount({
+      accountStatus: "ACTIVE",
+      passwordHash: `fake-argon2id$${PASSWORD}`,
+    });
+    fixture.protection.dispatchAllowed = false;
+
+    await expect(
+      fixture.accountService.requestPasswordReset({
+        identifier: "Tunde.Adewale@Unilag.edu.ng",
+        institutionCode: "UNILAG",
+        ip: "198.51.100.7",
+      }),
+    ).resolves.toBeUndefined();
+
+    // Suppressed before any account lookup or outbox insert.
+    expect(fixture.accounts.issuedResets).toHaveLength(0);
+    expect(fixture.protection.dispatchCalls).toEqual([
+      { ip: "198.51.100.7", identifier: "tunde.adewale@unilag.edu.ng" },
+    ]);
+    // The dispatch path never touches the login-failure counters.
+    expect(fixture.protection.acquireCalls).toBe(0);
+    expect(fixture.protection.failures).toHaveLength(0);
+    expect(fixture.protection.successes).toHaveLength(0);
+  });
+
+  it("suppresses activation with a response identical to an unknown token", async () => {
+    const fixture = fixtureWithAccount();
+    fixture.protection.dispatchAllowed = false;
+
+    const suppressed = await expectAppError(
+      () =>
+        fixture.accountService.activate({
+          token: INVITATION_TOKEN,
+          password: NEW_PASSWORD,
+          ip: "198.51.100.7",
+        }),
+      ERROR_CODES.VALIDATION_ERROR,
+    );
+
+    // Control: the same call with the window open but an unknown token.
+    fixture.protection.dispatchAllowed = true;
+    const unknownToken = await expectAppError(
+      () =>
+        fixture.accountService.activate({
+          token: "not-a-real-token",
+          password: NEW_PASSWORD,
+          ip: "198.51.100.7",
+        }),
+      ERROR_CODES.VALIDATION_ERROR,
+    );
+
+    expect(suppressed.message).toBe(unknownToken.message);
+    expect(suppressed.message).toBe(
+      "The activation token is invalid or has expired.",
+    );
+    // The invitation was never consumed.
+    expect(fixture.accounts.accounts[0]?.accountStatus).toBe("INVITED");
+  });
+
+  it("suppresses a password-reset completion with the generic token error", async () => {
+    const fixture = fixtureWithAccount({
+      accountStatus: "ACTIVE",
+      passwordHash: `fake-argon2id$${PASSWORD}`,
+      passwordResetTokenHash: hashSingleUseToken(PASSWORD_RESET_TOKEN),
+      passwordResetExpiresAt: new Date(Date.now() + 60_000),
+    });
+    fixture.protection.dispatchAllowed = false;
+
+    const suppressed = await expectAppError(
+      () =>
+        fixture.accountService.resetPassword({
+          token: PASSWORD_RESET_TOKEN,
+          password: NEW_PASSWORD,
+          ip: "198.51.100.7",
+        }),
+      ERROR_CODES.VALIDATION_ERROR,
+    );
+
+    expect(suppressed.message).toBe(
+      "The password reset token is invalid or has expired.",
+    );
+    // Suppressed before the conditional write: the stored hash is untouched.
+    expect(fixture.accounts.accounts[0]?.passwordHash).toBe(
+      `fake-argon2id$${PASSWORD}`,
+    );
+  });
+
+  it("fails closed with a retryable error when the limiter store is unavailable", async () => {
+    const fixture = fixtureWithAccount({ accountStatus: "ACTIVE" });
+    fixture.protection.dispatchShouldFail = true;
+
+    await expectAppError(
+      () =>
+        fixture.accountService.requestPasswordReset({
+          identifier: "tunde.adewale@unilag.edu.ng",
+          ip: "198.51.100.7",
+        }),
+      ERROR_CODES.SERVICE_UNAVAILABLE,
+    );
+    expect(fixture.accounts.issuedResets).toHaveLength(0);
   });
 });

@@ -97,8 +97,11 @@ export class PrismaMfaRepository implements MfaRepository {
       mfaSecretAad(input.userId),
     );
 
+    // Fenced on `mfa_enrolled = false` (C-1): the write is a first-enrollment
+    // only, so a concurrent or replayed enroll can never overwrite a live
+    // seed — the loser's `updateMany` matches zero rows and reports `false`.
     const result = await this.client.users.updateMany({
-      where: { id: input.userId, account_status: "ACTIVE" },
+      where: { id: input.userId, account_status: "ACTIVE", mfa_enrolled: false },
       data: {
         mfa_enrolled: true,
         mfa_secret_encrypted: envelope,

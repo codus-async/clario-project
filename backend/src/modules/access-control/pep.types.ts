@@ -63,10 +63,14 @@ export interface PepOptions {
   /** Prefix that marks coordinator-scoped routes (BR-03, default `/api/v1/coordinator`). */
   coordinatorPathPrefix: string;
   /**
-   * Lowercase substrings that mark a route as serving confidential academic
-   * records (BR-25, SEC-14/SEC-15). Matched against each path segment.
+   * Explicit route-classification table consulted by gate 4b (BR-25,
+   * SEC-14/SEC-15, audit M-9). Rules are evaluated in order — first match
+   * wins — as path *prefixes* (`{id}` matches exactly one arbitrary
+   * segment). A path matching no rule is **unclassified** and denies
+   * Institutional/Platform Admin contexts (fail-closed); it never defaults
+   * to non-confidential.
    */
-  confidentialPathSegments: readonly string[];
+  routeClassificationRules: readonly RouteClassificationRule[];
   /**
    * Lowercase substrings that mark billing/renewal/data-export routes, which
    * an Institutional Admin must keep reaching while the subscription is
@@ -78,6 +82,18 @@ export interface PepOptions {
    * administrative routes, never classified as confidential academic records.
    */
   platformPathSegment: string;
+}
+
+/**
+ * One entry of the gate-4b route-classification table. `prefix` is a path
+ * prefix in which `{id}` matches exactly one arbitrary segment; `basis`
+ * records the requirement the classification rests on so the table can be
+ * reviewed without reading the gate.
+ */
+export interface RouteClassificationRule {
+  readonly prefix: string;
+  readonly classification: "confidential" | "non_confidential";
+  readonly basis: string;
 }
 
 export interface PepDependencies {

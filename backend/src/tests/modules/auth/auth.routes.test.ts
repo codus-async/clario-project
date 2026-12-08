@@ -503,7 +503,7 @@ describe("createRequireMfaVerified", () => {
       .set("Cookie", cookie);
 
     expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe("MFA_CHALLENGE_REQUIRED");
+    expect(response.body.error.code).toBe("MFA_ENROLLMENT_REQUIRED");
   });
 
   it("allows roles that do not require MFA", async () => {
@@ -536,7 +536,7 @@ describe("createRequireMfaVerified", () => {
       .set("Cookie", cookie);
 
     expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe("MFA_CHALLENGE_REQUIRED");
+    expect(response.body.error.code).toBe("MFA_ENROLLMENT_REQUIRED");
   });
 });
 
@@ -767,7 +767,7 @@ describe("POST /api/v1/auth/mfa/enroll", () => {
     expect(response.body.error.code).toBe("VALIDATION_ERROR");
   });
 
-  it("issues a fresh pair when enrollment repeats before verification", async () => {
+  it("refuses a second enrollment before verification", async () => {
     const app = buildApp(seededFixture());
     const { cookie } = await login(app);
 
@@ -781,8 +781,8 @@ describe("POST /api/v1/auth/mfa/enroll", () => {
       .send({});
 
     expect(first.status).toBe(201);
-    expect(second.status).toBe(201);
-    expect(second.body.secret).not.toBe(first.body.secret);
+    expect(second.status).toBe(400);
+    expect(second.body.error.code).toBe("VALIDATION_ERROR");
   });
 });
 

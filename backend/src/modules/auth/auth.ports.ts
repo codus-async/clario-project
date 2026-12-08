@@ -205,6 +205,18 @@ export interface LoginProtectionStore {
     input: { ip: string; identifier: string },
     slot: VerificationSlot,
   ): Promise<void>;
+  /**
+   * Counts one account-lifecycle dispatch (activation, password forgot,
+   * password reset) against a sliding window keyed per IP, per identifier
+   * (when given) and process-wide, under keys disjoint from the login
+   * counters (H-1, SEC-05). Returns `false` when any dimension is at
+   * capacity — the caller must respond generically without touching the
+   * database or the outbox. Throws when Redis is unavailable (fail closed).
+   */
+  acquireDispatchSlot(input: {
+    ip: string;
+    identifier?: string;
+  }): Promise<boolean>;
 }
 
 /**

@@ -17,11 +17,17 @@ import { RedisSessionStore } from "../../infrastructure/auth/redis-session.store
 import { redis } from "../../infrastructure/redis/redis.js";
 import { resolveAuthConfig, type AuthConfig } from "./auth.config.js";
 import {
+  createMfaRouteGuard,
   createRequireMfaVerified,
   createRequireSession,
 } from "./auth.middleware.js";
 import { createAuthRouter } from "./auth.routes.js";
 import { AuthService } from "./auth.service.js";
+import {
+  DEFAULT_PEP_OPTIONS,
+  isEnforcedPath,
+  isExemptPath,
+} from "../access-control/pep.policy.js";
 
 export const authConfig: AuthConfig = resolveAuthConfig(env);
 
@@ -31,6 +37,9 @@ const institutions = new PrismaInstitutionRepository();
 const roles = new PrismaRoleAssignmentRepository();
 const sessions = new PrismaSessionRepository();
 const sessionStore = new RedisSessionStore(redis);
+// One store instance serves both services: login failure counters and the
+// lifecycle dispatch window (H-1) share the same Redis client and config.
+const protection = new RedisLoginProtectionStore(redis, authConfig.protection);
 
 export const authService = new AuthService({
   config: authConfig,
@@ -40,7 +49,7 @@ export const authService = new AuthService({
   roles,
   sessions,
   sessionStore,
-  protection: new RedisLoginProtectionStore(redis, authConfig.protection),
+  protection,
   mfa: new PrismaMfaRepository(),
 });
 
@@ -52,6 +61,7 @@ export const accountService = new AccountService({
   roles,
   sessionStore,
   compromisedPasswords: new LocalCompromisedPasswordChecker(),
+  protection,
 });
 
 export const authRouter: Router = createAuthRouter(
@@ -70,6 +80,19 @@ export const requireSession: RequestHandler =
  */
 export const requireMfaVerified: RequestHandler =
   createRequireMfaVerified(authService);
+
+/**
+ * App-level MFA gate (M-3, FR-048): covers every path the PEP does not
+ * gate — the PEP-exempt `/api/v1/auth` prefix (minus the PRE_MFA allowlist)
+ * and anything mounted outside `/api/v1` — so no protected route reaches a
+ * handler with an unverified mandatory-MFA session.
+ */
+export const mfaRouteGuard: RequestHandler = createMfaRouteGuard({
+  authService,
+  isPepCovered: (path) =>
+    isEnforcedPath(path, DEFAULT_PEP_OPTIONS) &&
+    !isExemptPath(path, DEFAULT_PEP_OPTIONS),
+});
 
 /** Stacked after `requireSession` where SEC-06 demands a verified MFA state. */
 export { createRequireMfaVerified };

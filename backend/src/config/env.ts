@@ -165,7 +165,23 @@ export const EnvironmentSchema = z.object({
     .number()
     .int()
     .positive()
-    .default(16)
+    .default(16),
+
+  /**
+   * Dispatch rate limit for the account-lifecycle endpoints (H-1, SEC-05):
+   * how many activation / password-forgot / password-reset dispatches one
+   * client IP (or one forgot-password identifier) may trigger per window, and
+   * a process-wide ceiling bounding total outbound mail. Keys are disjoint
+   * from the login-failure counters, so throttling dispatch can never lock an
+   * account out of its own login.
+   */
+  LOGIN_DISPATCH_WINDOW_MINUTES: positiveMinutes.default(15),
+  LOGIN_DISPATCH_MAX_PER_WINDOW: z.coerce.number().int().positive().default(5),
+  LOGIN_DISPATCH_MAX_PER_WINDOW_GLOBAL: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(200)
 }).superRefine((data, ctx) => {
   // `cooldownSecondsFor` computes min(base × multiplier^n, max); a base above
   // the max would silently never apply, so reject the misconfiguration at

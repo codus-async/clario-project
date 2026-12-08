@@ -52,6 +52,12 @@ export const testAuthConfig: AuthConfig = resolveAuthConfig(
     LOG_LEVEL: "info",
     OUTBOX_PAYLOAD_ENCRYPTION_KEY:
       "Y2xhcmlvLWRldi1vbmx5LXBheWxvYWQta2V5LTAwMDA=",
+    // The dispatch window (H-1) is exercised directly against the store in
+    // its own test; keep the app-level cap out of the way of the shared
+    // integration fixtures, which legitimately hit the endpoints several
+    // times from one IP.
+    LOGIN_DISPATCH_MAX_PER_WINDOW: "1000",
+    LOGIN_DISPATCH_MAX_PER_WINDOW_GLOBAL: "10000",
   }),
 );
 
@@ -305,6 +311,10 @@ export class FakeProtectionStore implements LoginProtectionStore {
   acquireCalls = 0;
   releaseCalls = 0;
   acquireShouldFail = false;
+  /** Set to `false` to simulate an exhausted dispatch window (H-1). */
+  dispatchAllowed = true;
+  dispatchShouldFail = false;
+  dispatchCalls: Array<{ ip: string; identifier?: string }> = [];
   private readonly heldTokens = new Set<string>();
   private tokenCounter = 0;
 
@@ -344,6 +354,17 @@ export class FakeProtectionStore implements LoginProtectionStore {
     this.releaseCalls += 1;
     this.heldTokens.delete(slot.token);
   }
+
+  async acquireDispatchSlot(input: {
+    ip: string;
+    identifier?: string;
+  }): Promise<boolean> {
+    if (this.dispatchShouldFail) {
+      throw new Error("redis unavailable");
+    }
+    this.dispatchCalls.push(input);
+    return this.dispatchAllowed;
+  }
 }
 
 /**
@@ -365,6 +386,18 @@ export class FakeMfaRepository implements MfaRepository {
   countShouldFail = false;
   /** Simulates an enrolled account whose stored seed cannot be decrypted. */
   corruptSecretFor = new Set<string>();
+  /**
+   * Mirrors the `users.mfa_enrolled = true` write the real adapter performs
+   * in the same statement as the seed/recovery-code upsert.
+   */
+  applyMfaEnrollment: (userId: UUID) => void = () => {};
+  /**
+   * Mirrors the `mfa_enrolled = false` fence in the real adapter's WHERE
+   * clause (C-1): once an account is enrolled, later writes match zero rows.
+   */
+  mfaEnrolled: (userId: UUID) => boolean = () => false;
+  /** Successful seed writes — the concurrency test asserts exactly one. */
+  enrollWrites = 0;
 
   async findEnrollment(userId: UUID): Promise<MfaEnrollmentState> {
     if (this.findShouldFail) {
@@ -387,10 +420,17 @@ export class FakeMfaRepository implements MfaRepository {
     if (this.enrollReturnsFalse) {
       return false;
     }
+    if (this.mfaEnrolled(input.userId)) {
+      // Fenced like `updateMany({ ..., mfa_enrolled: false })`: the account
+      // already carries a seed, so this writer loses.
+      return false;
+    }
+    this.enrollWrites += 1;
     this.enrollments.set(input.userId, {
       secret: input.secret,
       digests: [...input.recoveryCodeHashes],
     });
+    this.applyMfaEnrollment(input.userId);
     return true;
   }
 
@@ -642,6 +682,7 @@ export function createFakeAuthFixture(): FakeAuthFixture {
     roles,
     sessionStore,
     compromisedPasswords,
+    protection,
   });
 
   // The `users` table is shared by the login path and the account-lifecycle
@@ -656,6 +697,22 @@ export function createFakeAuthFixture(): FakeAuthFixture {
       user.passwordHash = passwordHash;
     }
   };
+
+  // The real MFA adapter sets users.mfa_enrolled in the same write as the
+  // seed/recovery codes; reflect that on the shared users table so a later
+  // login sees the account as enrolled, just as it would in PostgreSQL.
+  mfa.applyMfaEnrollment = (userId: UUID) => {
+    const user = users.users.find((candidate) => candidate.id === userId);
+    if (user !== undefined) {
+      user.mfaEnrolled = true;
+    }
+  };
+
+  // …and the adapter's write is fenced on mfa_enrolled = false, so the fake
+  // must refuse once the shared users table says the account is enrolled.
+  mfa.mfaEnrolled = (userId: UUID) =>
+    users.users.find((candidate) => candidate.id === userId)?.mfaEnrolled ===
+    true;
 
   accounts.revokeSessionsOfUser = (userId: UUID, reason: string) =>
     sessions.revokeSessionsOfUser(userId, reason);

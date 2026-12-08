@@ -16,6 +16,7 @@ import type {
   AccountRepository,
   ConsumePasswordResetResult,
   InstitutionRepository,
+  LoginProtectionStore,
   PasswordHasher,
   RoleAssignmentRepository,
   SessionStore,
@@ -38,6 +39,8 @@ const REVOKE_REASON_PASSWORD_RESET = "PASSWORD_RESET";
 export interface ActivateInput {
   token: string;
   password: string;
+  /** Client IP, for the dispatch rate limit (H-1). */
+  ip: string;
 }
 
 export interface ActivationResult {
@@ -50,11 +53,15 @@ export interface ActivationResult {
 export interface PasswordResetRequestInput {
   identifier: string;
   institutionCode?: string;
+  /** Client IP, for the dispatch rate limit (H-1). */
+  ip: string;
 }
 
 export interface PasswordResetInput {
   token: string;
   password: string;
+  /** Client IP, for the dispatch rate limit (H-1). */
+  ip: string;
 }
 
 export interface AccountServiceDeps {
@@ -65,6 +72,8 @@ export interface AccountServiceDeps {
   roles: RoleAssignmentRepository;
   sessionStore: SessionStore;
   compromisedPasswords: CompromisedPasswordChecker;
+  /** Sliding-window dispatch limiter for the lifecycle endpoints (H-1). */
+  protection: LoginProtectionStore;
 }
 
 /**
@@ -112,6 +121,7 @@ export class AccountService {
   private readonly roles: RoleAssignmentRepository;
   private readonly sessionStore: SessionStore;
   private readonly compromisedPasswords: CompromisedPasswordChecker;
+  private readonly protection: LoginProtectionStore;
 
   constructor(deps: AccountServiceDeps) {
     this.config = deps.config;
@@ -121,6 +131,7 @@ export class AccountService {
     this.roles = deps.roles;
     this.sessionStore = deps.sessionStore;
     this.compromisedPasswords = deps.compromisedPasswords;
+    this.protection = deps.protection;
   }
 
   // -------------------------------------------------------------------------
@@ -137,6 +148,12 @@ export class AccountService {
    * unknown token.
    */
   async activate(input: ActivateInput): Promise<ActivationResult> {
+    // H-1: count the dispatch before anything else. When the window is
+    // exhausted the response is byte-identical to an unknown token, so
+    // throttling is not observable from outside.
+    if (!(await this.dispatchAllowed({ ip: input.ip }))) {
+      throw invalidActivationToken();
+    }
     const token = this.validateToken(input.token, invalidActivationToken);
     await assertPasswordPolicy(input.password, this.compromisedPasswords);
 
@@ -192,15 +209,28 @@ export class AccountService {
    *
    * Each request replaces the previous token, so only the newest reset link
    * is ever usable. The *dispatch* rate limit (how many reset emails a
-   * client may trigger) belongs to the transactional-email feature (F-71),
-   * which owns the relay; the login protection counters of SEC-04 are
-   * deliberately not reused here, because a reset request must never lock
-   * the account out of its own login.
+   * client may trigger) is enforced here by the sliding-window counter on
+   * `clario:dispatch:*` keys (H-1): when the window is exhausted the request
+   * returns the same generic acknowledgement without touching the database
+   * or the outbox. The keys are disjoint from the login-failure counters of
+   * SEC-04, so throttling dispatch can never lock the account out of its
+   * own login.
    */
   async requestPasswordReset(
     input: PasswordResetRequestInput,
   ): Promise<void> {
+    // H-1: count the dispatch before any account lookup. A suppressed
+    // request returns the normal generic acknowledgement — no account state
+    // is revealed and no outbox row is written.
     const identifier = this.validateIdentifier(input.identifier);
+    if (
+      !(await this.dispatchAllowed({
+        ip: input.ip,
+        identifier: identifier.toLowerCase(),
+      }))
+    ) {
+      return;
+    }
     const institutionCode = this.validateInstitutionCode(
       input.institutionCode,
     );
@@ -265,6 +295,12 @@ export class AccountService {
    * Redis state against the revoked row and fails closed.
    */
   async resetPassword(input: PasswordResetInput): Promise<void> {
+    // H-1: count the dispatch before anything else. When the window is
+    // exhausted the response is byte-identical to an unknown token, so
+    // throttling is not observable from outside.
+    if (!(await this.dispatchAllowed({ ip: input.ip }))) {
+      throw invalidResetToken();
+    }
     const token = this.validateToken(input.token, invalidResetToken);
     await assertPasswordPolicy(input.password, this.compromisedPasswords);
 
@@ -322,6 +358,32 @@ export class AccountService {
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
+
+  /**
+   * Counts one dispatch against the sliding window (H-1, SEC-05).
+   *
+   * Returns `false` when the window is exhausted — the caller must then
+   * respond generically without touching the database or the outbox. When
+   * Redis itself is unavailable the check fails closed: the dispatch is
+   * refused with a retryable error rather than bypassing the limit.
+   */
+  private async dispatchAllowed(input: {
+    ip: string;
+    identifier?: string;
+  }): Promise<boolean> {
+    try {
+      return await this.protection.acquireDispatchSlot(input);
+    } catch (error) {
+      baseLogger.error(
+        { err: error, module: "auth" },
+        "Failed to acquire a dispatch slot",
+      );
+      throw new AppError(
+        ERROR_CODES.SERVICE_UNAVAILABLE,
+        "The request could not be processed. Please try again.",
+      );
+    }
+  }
 
   /**
    * Drops the Redis runtime state of the sessions the reset revoked.

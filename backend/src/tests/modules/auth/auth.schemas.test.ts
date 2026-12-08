@@ -502,6 +502,45 @@ describe("sessionContextRequestBodySchema", () => {
     ).toBe(false);
   });
 
+  it("normalises an uppercase appointment id to lowercase", () => {
+    const result = sessionContextRequestBodySchema.safeParse({
+      targetRole: "PROJECT_COORDINATOR",
+      coordinatorAppointmentId: "ABCDEF12-3456-4ABC-8DEF-0123456789AB",
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      data: {
+        coordinatorAppointmentId: "abcdef12-3456-4abc-8def-0123456789ab",
+      },
+    });
+  });
+
+  it("leaves a lowercase appointment id unchanged", () => {
+    const result = sessionContextRequestBodySchema.safeParse({
+      targetRole: "PROJECT_COORDINATOR",
+      coordinatorAppointmentId: "abcdef12-3456-4abc-8def-0123456789ab",
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      data: {
+        coordinatorAppointmentId: "abcdef12-3456-4abc-8def-0123456789ab",
+      },
+    });
+  });
+
+  it("parses an omitted appointment id as undefined", () => {
+    const result = sessionContextRequestBodySchema.safeParse({
+      targetRole: "PROJECT_COORDINATOR",
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.coordinatorAppointmentId).toBeUndefined();
+    }
+  });
+
   it("rejects unknown request fields", () => {
     expect(
       parse(sessionContextRequestBodySchema, {
