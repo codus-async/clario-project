@@ -23,6 +23,18 @@ declare global {
        * validated request data from here via `getValidatedBody`.
        */
       validatedBody?: unknown;
+      /**
+       * Parsed output of a request-query schema, attached by
+       * `createQueryValidator` before the controller runs. Controllers read it
+       * via `getValidatedQuery`; the raw `req.query` stays untrusted.
+       */
+      validatedQuery?: unknown;
+      /**
+       * Parsed output of a request path-parameter schema, attached by
+       * `createParamsValidator` before the controller runs. Controllers read it
+       * via `getValidatedParams`; the raw `req.params` stays untrusted.
+       */
+      validatedParams?: unknown;
     }
   }
 }

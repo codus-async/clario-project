@@ -50,6 +50,7 @@ All `4xx` and `5xx` responses return a consistent JSON structure:
 
 ### 1.3 Standardized Domain Error Codes
 * `401 UNAUTHORIZED_SESSION`: Missing, expired, or revoked session (`F-64`, `F-65`).
+* `404 RESOURCE_NOT_FOUND`: An id-addressable resource does not exist or is not visible to the actor (`FR-001`, `FR-003`, `FR-005`, `FR-006`).
 * `403 MFA_ENROLLMENT_REQUIRED`: User holds `PLATFORM_ADMIN`, `INSTITUTIONAL_ADMIN`, or `PROJECT_COORDINATOR` role and has not completed MFA (`SEC-06`).
 * `403 CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED`: `PLATFORM_ADMIN` (`F-08`) or `INSTITUTIONAL_ADMIN` (`F-18`, `BR-25`) attempted to access proposals, project files, discussions, or grades.
 * `403 OUT_OF_ASSIGNMENT_SCOPE`: Cross-tenant (`BR-01`), cross-programme/session (`BR-03`), or unassigned project/group access attempt (`BR-02`, `F-66`).

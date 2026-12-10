@@ -11,9 +11,7 @@ and points back by ID. Seeded as the OpenSpec pilot from Slice 1.
 Remediation items from the Slice 1 review are tracked in
 `docs/audits/slice1-security-audit.md`; this index records intended shipped
 behavior, not audit sign-off.
-
 ## Requirements
-
 ### Requirement: [FR-229] Mandatory tenant isolation
 The system SHALL verify that every queried, mutated or retrieved record belongs
 to the actor's institution, enforced by forced RLS and the request PEP.
@@ -28,9 +26,9 @@ _Source: `docs/clario_mvp_feature_specification5.md` §F-66 · AC-F66-01 · BR-0
 In addition to tenant isolation, the system SHALL enforce role, programme,
 session, project, group and assignment boundaries for every actor.
 Confidentiality classification SHALL come from explicit route metadata and
-fail closed for unclassified protected routes, and the BR-25 confidentiality
-decision SHALL consider the full set of assigned roles, not only the active
-role.
+fail closed for unclassified protected routes, the BR-25 confidentiality
+decision SHALL consider the full set of assigned roles, and every
+`/api/v1/platform` route SHALL require an `active_role` of `PLATFORM_ADMIN`.
 
 #### Scenario: Out-of-scope project or programme denied (AC-F66-02)
 - **WHEN** a supervisor, examiner, coordinator or student requests a project or programme outside their active assignment scope
@@ -48,7 +46,15 @@ role.
 - **WHEN** a user holding both an admin role and an academic role requests confidential records while operating under the academic active role
 - **THEN** the request is denied because the confidentiality decision evaluates the full assigned-role set
 
-_Source: `docs/clario_mvp_feature_specification5.md` §F-66 · AC-F66-02 · BR-02, BR-03, BR-25, SEC-10..SEC-16 · audit §4.1 M-9, M-10 · code: `backend/src/modules/access-control/pep.policy.ts`_
+#### Scenario: Non-platform actor denied platform routes (AC-F01-04)
+- **WHEN** an authenticated Institutional Admin or Project Coordinator calls a `/api/v1/platform` route
+- **THEN** the request is denied with `403 OUT_OF_ASSIGNMENT_SCOPE` before any handler runs
+
+#### Scenario: Platform admin still faces the MFA gate (SEC-06)
+- **WHEN** a Platform Admin without verified MFA calls a `/api/v1/platform` route
+- **THEN** the request is denied with `403 MFA_ENROLLMENT_REQUIRED`
+
+_Source: `docs/clario_mvp_feature_specification5.md` §F-66 · FR-230 · AC-F01-04, AC-F66-02 · BR-02, BR-03, BR-25, SEC-06, SEC-10..SEC-16 · code: `backend/src/modules/access-control/pep.policy.ts`, `backend/src/modules/access-control/pep.middleware.ts`_
 
 ### Requirement: [FR-231] Deny and log unauthorized attempts
 The system SHALL block unauthorized cross-boundary access before returning data
@@ -59,3 +65,4 @@ and SHALL record it as a security event.
 - **THEN** the system returns 403 without leaking the record's existence and records a security event for F-82
 
 _Source: `docs/clario_mvp_feature_specification5.md` §F-66 · FR-231 · NFR-AUD, F-82 · code: `backend/src/modules/access-control/pep.middleware.ts`_
+

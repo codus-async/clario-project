@@ -468,21 +468,21 @@ export interface InstitutionTenantDto {
   primaryContactEmail: string;
   primaryContactPhone: string | null;
   accountStatus: TenantStatus;
-  subscriptionStatus: SubscriptionStatus;
+  subscriptionStatus: SubscriptionStatus | null;
   activeUserCount: number;
-  maxUserCapacity: number;
+  maxUserCapacity: number | null;
   createdAtUtc: ISODateTimeUTC;
 }
 
 export interface CreateInstitutionRequestDto {
   name: string;
-  codeSlug: string;
+  codeSlug: string; // wire: code_slug (2–20, case-insensitive unique)
+  country?: string; // Defaults to 'Nigeria'
   timezoneIana?: IANATimezone; // Defaults to 'Africa/Lagos'
   primaryContactName: string;
   primaryContactEmail: string;
   primaryContactPhone?: string;
-  initialPlanId: UUID;
-  activateImmediately: boolean;
+  initialStatus?: TenantStatus; // wire: initial_status; defaults to PENDING_ACTIVATION (F-01)
 }
 
 export interface UpdateInstitutionStatusRequestDto {
@@ -491,7 +491,7 @@ export interface UpdateInstitutionStatusRequestDto {
 }
 
 export interface InitiateTenantArchiveExportRequestDto {
-  institutionalRequestReference: string; // Mandatory for F-08 / SEC-16 audit
+  supportRequestReference: string; // wire: support_request_reference; mandatory for F-08 / SEC-16 audit (FR-024)
   justification: string;
 }
 

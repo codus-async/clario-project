@@ -17,6 +17,7 @@ import {
   evaluateActiveRole,
   evaluateConfidentiality,
   evaluateMfa,
+  evaluatePlatformAdminPath,
   evaluateSessionWindow,
   evaluateSubscription,
   isEnforcedPath,
@@ -128,6 +129,10 @@ export function createPolicyEnforcementPoint(
 
       // Gate 2: active role context (FR-047, F-65).
       evaluateActiveRole(context, req.get(CLARIO_HTTP_HEADERS.ACTIVE_ROLE));
+
+      // Gate 2b: platform-admin path boundary (FR-230, AC-F01-04), before MFA
+      // so a platform admin without MFA still gets MFA_ENROLLMENT_REQUIRED.
+      evaluatePlatformAdminPath(context, req.path, options);
 
       // Gate 3: MFA (SEC-06, FR-048, FR-222).
       evaluateMfa(context);
