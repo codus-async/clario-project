@@ -3,15 +3,18 @@ import { RoleCode } from "@clario/shared-contracts";
 import type { Prisma } from "../../generated/prisma/client.js";
 
 /**
- * F-01 administrative action codes recorded in `audit_logs` (FR-281). The F-82
- * catalog stores `action_code` as free text; these constants keep the platform
- * module from scattering string literals.
+ * F-01/F-02 administrative action codes recorded in `audit_logs` (FR-281).
+ * The F-82 catalog stores `action_code` as free text; these constants keep the
+ * platform and billing modules from scattering string literals.
  */
 export const AUDIT_ACTIONS = {
   INSTITUTION_CREATED: "INSTITUTION_CREATED",
   INSTITUTION_METADATA_UPDATED: "INSTITUTION_METADATA_UPDATED",
   INSTITUTION_STATUS_CHANGED: "INSTITUTION_STATUS_CHANGED",
   INSTITUTION_ARCHIVE_EXPORT_REQUESTED: "INSTITUTION_ARCHIVE_EXPORT_REQUESTED",
+  PLAN_CREATED: "PLAN_CREATED",
+  PLAN_UPDATED: "PLAN_UPDATED",
+  PLAN_ARCHIVED: "PLAN_ARCHIVED",
 } as const;
 
 export type AuditActionCode =

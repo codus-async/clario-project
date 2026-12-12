@@ -157,6 +157,7 @@ function buildApp(
   app.get("/api/v1/coordinator/appointments", echo);
   app.post("/api/v1/coordinator/appointments", echo);
   app.get("/api/v1/platform/institutions", echo);
+  app.get("/api/v1/platform/subscription-plans", echo);
   app.post("/api/v1/billing/renew", echo);
   app.get("/health", (_req, res) => {
     res.status(200).json({ status: "ok" });
@@ -202,6 +203,21 @@ describe("gate 1: session", () => {
     expect(events[0]?.code).toBe("UNAUTHORIZED_SESSION");
     expect(events[0]?.path).toBe("/api/v1/projects");
     expect(events[0]?.requestId).toBeTruthy();
+  });
+
+  it("returns 401 UNAUTHORIZED_SESSION on the F-02 route when no credentials are presented (SEC-06)", async () => {
+    const { app } = buildApp(
+      new AppError(
+        "UNAUTHENTICATED",
+        "Authentication credentials were not provided.",
+      ),
+    );
+
+    const response = await request(app).get(
+      "/api/v1/platform/subscription-plans",
+    );
+
+    expectProblem(response, 401, "UNAUTHORIZED_SESSION");
   });
 
   it("normalizes an expired/revoked session to UNAUTHORIZED_SESSION", async () => {
@@ -440,6 +456,56 @@ describe("gate 2b: platform-admin path", () => {
     );
 
     const response = await request(app).get("/api/v1/platform/institutions");
+
+    expect(response.status).toBe(200);
+  });
+
+  it("denies an Institutional Admin on the F-02 subscription-plan route (AC-F01-04)", async () => {
+    const { app } = buildApp(adminSession());
+
+    const response = await request(app).get(
+      "/api/v1/platform/subscription-plans",
+    );
+
+    expectProblem(response, 403, "OUT_OF_ASSIGNMENT_SCOPE");
+  });
+
+  it("gives a platform admin without MFA MFA_ENROLLMENT_REQUIRED on the F-02 route (SEC-06)", async () => {
+    const { app } = buildApp(
+      sessionContext({
+        assignedRoles: [RoleCode.PLATFORM_ADMIN],
+        activeRole: RoleCode.PLATFORM_ADMIN,
+        institutionId: null,
+        institutionName: null,
+        institutionCode: null,
+        mfaRequired: true,
+        mfaVerified: false,
+      }),
+    );
+
+    const response = await request(app).get(
+      "/api/v1/platform/subscription-plans",
+    );
+
+    expectProblem(response, 403, "MFA_ENROLLMENT_REQUIRED");
+  });
+
+  it("lets a verified platform admin reach the F-02 subscription-plan route", async () => {
+    const { app } = buildApp(
+      sessionContext({
+        assignedRoles: [RoleCode.PLATFORM_ADMIN],
+        activeRole: RoleCode.PLATFORM_ADMIN,
+        institutionId: null,
+        institutionName: null,
+        institutionCode: null,
+        mfaRequired: true,
+        mfaVerified: true,
+      }),
+    );
+
+    const response = await request(app).get(
+      "/api/v1/platform/subscription-plans",
+    );
 
     expect(response.status).toBe(200);
   });
