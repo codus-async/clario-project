@@ -24,9 +24,8 @@ export type PepGate =
 
 /**
  * Security event emitted on every PEP denial (FR-231: unauthorized attempts
- * are logged as security events for F-82). The F-82 append-only audit writer
- * does not exist yet, so the sink is a pluggable port — the default wiring
- * logs through pino until the audit chain lands.
+ * are recorded as security events for F-82). The default wiring appends an
+ * F-82 audit record (and logs); tests substitute a collecting sink.
  */
 export interface PepSecurityEvent {
   gate: PepGate;
@@ -37,10 +36,18 @@ export interface PepSecurityEvent {
   userId: string | null;
   institutionId: string | null;
   activeRole: string | null;
+  ip: string | null;
   detail: string;
 }
 
-export type PepSecurityEventSink = (event: PepSecurityEvent) => void;
+/**
+ * Sink for PEP denial events. May be asynchronous (the audit-backed sink
+ * writes to PostgreSQL); the middleware awaits it before rendering the
+ * denial, and a sink failure never turns the denial into a 500.
+ */
+export type PepSecurityEventSink = (
+  event: PepSecurityEvent,
+) => void | Promise<void>;
 
 /**
  * Route-classification knobs for gates 4 and 5. Defaults mirror the specs

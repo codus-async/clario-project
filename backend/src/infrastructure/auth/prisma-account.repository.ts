@@ -6,6 +6,7 @@ import {
   type PrismaClient,
 } from "../../generated/prisma/client.js";
 import { prisma } from "../database/prisma.js";
+import { AUTH_PASSWORD_RESET_REQUESTED_EVENT } from "../outbox/outbox-events.js";
 import { PayloadCipher } from "../security/payload-cipher.js";
 import type {
   AccountRecord,
@@ -18,11 +19,11 @@ import type {
 
 /**
  * Event type of the transactional-email request recorded for a password
- * reset (F-71). The relay/worker that turns it into an email is a later
- * feature; recording the request inside the business transaction is what
- * F-64 owns (AGENTS.md §3.6).
+ * reset (F-71). Recording the request inside the business transaction is
+ * what F-64 owns (AGENTS.md §3.6); the outbox relay turns it into an email
+ * after commit and purges the payload.
  */
-const PASSWORD_RESET_EVENT_TYPE = "AUTH_PASSWORD_RESET_REQUESTED";
+const PASSWORD_RESET_EVENT_TYPE = AUTH_PASSWORD_RESET_REQUESTED_EVENT;
 
 interface AccountRow {
   id: string;

@@ -1,0 +1,213 @@
+import { isIP } from "node:net";
+
+import { z } from "zod";
+
+import type { Prisma, PrismaClient } from "../../generated/prisma/client.js";
+import { prisma } from "../database/prisma.js";
+
+/**
+ * Append-only audit writer (F-82, FR-279–FR-282, AGENTS.md §3.5).
+ *
+ * Every administrative mutation and critical academic decision records one
+ * immutable `audit_logs` row. The writer is deliberately a thin, strict
+ * insert:
+ *
+ * - The **hash chain is computed by the database**, not here. The
+ *   `compute_audit_hash_before_insert` trigger takes a transaction-scoped
+ *   advisory lock per institution (the all-zero UUID scope for platform-level
+ *   rows), reads the current chain tip, and overwrites `previous_row_hash`
+ *   and `row_integrity_hash`. Application code therefore cannot fork the
+ *   chain or forge a link, and concurrent writers in the same institution
+ *   serialize on the advisory lock instead of racing the tip read. The
+ *   placeholder hash sent on insert exists only because the column is
+ *   `NOT NULL`; the trigger always replaces it.
+ * - Immutability is likewise enforced below this layer: a `BEFORE UPDATE OR
+ *   DELETE` trigger raises `TAMPER_PROTECTION_VIOLATION`, and
+ *   `clario_app_role` has no UPDATE/DELETE grant on the table. This module
+ *   exposes no update or delete path at all.
+ * - `audit_logs` is not one of the forced-RLS tenant tables (platform-level
+ *   rows carry a NULL `institution_id`), so the insert runs on whatever
+ *   transaction the caller supplies. Callers performing a tenant mutation
+ *   pass their `withTenantTransaction` client so the audit row commits or
+ *   rolls back **with** the mutation it describes; the insert still succeeds
+ *   under `clario_app_role`, which holds SELECT/INSERT on the table.
+ */
+
+export const AUDIT_OUTCOMES = ["SUCCESS", "DENIED", "FAILED"] as const;
+export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
+
+/** Replaced by the hash-chain trigger on every insert; never persisted. */
+const PLACEHOLDER_ROW_HASH = "0".repeat(64);
+
+/** JSON snapshot of an entity state, as stored in the `*_state_jsonb` columns. */
+export type AuditStateSnapshot =
+  | string
+  | number
+  | boolean
+  | null
+  | AuditStateSnapshot[]
+  | { [key: string]: AuditStateSnapshot };
+
+const jsonValueSchema: z.ZodType<AuditStateSnapshot> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(jsonValueSchema),
+    z.record(z.string(), jsonValueSchema),
+  ]),
+);
+
+const auditRecordInputSchema = z.object({
+  institutionId: z.uuid().nullable().optional(),
+  programmeId: z.uuid().nullable().optional(),
+  academicSessionId: z.uuid().nullable().optional(),
+  projectId: z.uuid().nullable().optional(),
+  actorUserId: z.uuid().nullable().optional(),
+  /** Role code of the actor, or a system actor name (e.g. `SYSTEM`). */
+  actorRole: z.string().min(1).max(50),
+  actorIp: z
+    .string()
+    .refine((value) => isIP(value) !== 0, "actorIp must be an IP address")
+    .nullable()
+    .optional(),
+  /** Standardized event code, e.g. `INSTITUTION_CREATED`. */
+  actionCode: z.string().min(1).max(100),
+  /**
+   * Marks before/after snapshots that carry confidential academic content
+   * (BR-25); scoped audit views redact them for administrators (FR-283).
+   */
+  isConfidentialAcademicPayload: z.boolean().optional(),
+  targetEntityType: z.string().min(1).max(80),
+  targetEntityId: z.uuid(),
+  previousState: jsonValueSchema.nullable().optional(),
+  resultingState: jsonValueSchema.nullable().optional(),
+  justificationReason: z.string().nullable().optional(),
+  outcome: z.enum(AUDIT_OUTCOMES),
+});
+
+export type AuditRecordInput = z.infer<typeof auditRecordInputSchema>;
+
+/** The persisted row's identity and chain links, as computed by the trigger. */
+export interface AuditRecord {
+  id: string;
+  sequenceNum: bigint;
+  institutionId: string | null;
+  previousRowHash: string | null;
+  rowIntegrityHash: string;
+  createdAt: Date;
+}
+
+/** Raised when an audit record fails validation before it reaches the DB. */
+export class AuditRecordValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AuditRecordValidationError";
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+function validateInput(input: AuditRecordInput): AuditRecordInput {
+  const parsed = auditRecordInputSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new AuditRecordValidationError(
+      `Invalid audit record: ${parsed.error.issues
+        .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+        .join("; ")}`,
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * Appends one audit record inside the caller's transaction. This is the
+ * entry point feature modules use so the audit row is atomic with the
+ * mutation it describes (FR-281); if the surrounding transaction rolls back,
+ * no orphan audit row survives.
+ */
+export async function appendAuditRecord(
+  tx: Prisma.TransactionClient,
+  input: AuditRecordInput,
+): Promise<AuditRecord> {
+  const record = validateInput(input);
+
+  const created = await tx.audit_logs.create({
+    data: {
+      institution_id: record.institutionId ?? null,
+      programme_id: record.programmeId ?? null,
+      academic_session_id: record.academicSessionId ?? null,
+      project_id: record.projectId ?? null,
+      actor_user_id: record.actorUserId ?? null,
+      actor_role: record.actorRole,
+      actor_ip: record.actorIp ?? null,
+      action_code: record.actionCode,
+      is_confidential_academic_payload:
+        record.isConfidentialAcademicPayload ?? false,
+      target_entity_type: record.targetEntityType,
+      target_entity_id: record.targetEntityId,
+      // Omitted snapshots stay SQL NULL; there is no "JSON null" snapshot.
+      ...(record.previousState !== undefined && record.previousState !== null
+        ? {
+            previous_state_jsonb:
+              record.previousState as Prisma.InputJsonValue,
+          }
+        : {}),
+      ...(record.resultingState !== undefined &&
+      record.resultingState !== null
+        ? {
+            resulting_state_jsonb:
+              record.resultingState as Prisma.InputJsonValue,
+          }
+        : {}),
+      justification_reason: record.justificationReason ?? null,
+      outcome: record.outcome,
+      // Both hash columns are overwritten by the BEFORE INSERT trigger.
+      previous_row_hash: null,
+      row_integrity_hash: PLACEHOLDER_ROW_HASH,
+    },
+    select: {
+      id: true,
+      sequence_num: true,
+      institution_id: true,
+      previous_row_hash: true,
+      row_integrity_hash: true,
+      created_at: true,
+    },
+  });
+
+  return {
+    id: created.id,
+    sequenceNum: created.sequence_num,
+    institutionId: created.institution_id,
+    previousRowHash: created.previous_row_hash,
+    rowIntegrityHash: created.row_integrity_hash,
+    createdAt: created.created_at,
+  };
+}
+
+/**
+ * Standalone audit writer for events that have no surrounding business
+ * transaction — security events such as PEP denials (FR-279 item 6), where
+ * the denied request by definition never opened a tenant transaction.
+ */
+export class AuditWriter {
+  private readonly client: PrismaClient;
+
+  constructor(client: PrismaClient = prisma) {
+    this.client = client;
+  }
+
+  /** Appends a record in its own transaction. */
+  async append(input: AuditRecordInput): Promise<AuditRecord> {
+    return this.client.$transaction((tx) => appendAuditRecord(tx, input));
+  }
+
+  /** Appends a record inside the caller's transaction. */
+  async appendInTransaction(
+    tx: Prisma.TransactionClient,
+    input: AuditRecordInput,
+  ): Promise<AuditRecord> {
+    return appendAuditRecord(tx, input);
+  }
+}
