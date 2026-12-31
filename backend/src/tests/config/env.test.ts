@@ -160,11 +160,36 @@ describe("EnvironmentSchema", () => {
     const result = EnvironmentSchema.safeParse({
       ...validEnv,
       NODE_ENV: "production",
+      EMAIL_TRANSPORT: "ses",
       OUTBOX_PAYLOAD_ENCRYPTION_KEY:
         "8J3vQ0hZ6dYl0m1kQ2wE5rT7yU9iO4pA6sD8fG0hJ2k=",
     });
 
     expect(result.success).toBe(true);
+  });
+
+  it("rejects the log-only email transport in production", () => {
+    const result = EnvironmentSchema.safeParse({
+      ...validEnv,
+      NODE_ENV: "production",
+      EMAIL_TRANSPORT: "log",
+      OUTBOX_PAYLOAD_ENCRYPTION_KEY:
+        "8J3vQ0hZ6dYl0m1kQ2wE5rT7yU9iO4pA6sD8fG0hJ2k=",
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it("defaults the outbox relay and email configuration", () => {
+    const result = EnvironmentSchema.safeParse(validEnv);
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.EMAIL_TRANSPORT).toBe("log");
+      expect(result.data.APP_BASE_URL).toBe("http://localhost:3000");
+      expect(result.data.OUTBOX_RELAY_POLL_INTERVAL_MS).toBe(5_000);
+      expect(result.data.OUTBOX_RELAY_BATCH_SIZE).toBe(50);
+    }
   });
 });
 

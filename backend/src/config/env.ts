@@ -139,6 +139,29 @@ export const EnvironmentSchema = z.object({
    */
   OUTBOX_PAYLOAD_ENCRYPTION_KEY: payloadEncryptionKeySchema,
 
+  /**
+   * Transactional-email transport (F-71). Only the log-only development
+   * transport is implemented today; `ses` is the documented production
+   * provider (implementation defaults §5) and its adapter arrives behind
+   * the same port — selecting it before then fails worker startup loudly.
+   * `log` is rejected in production below so real mail can never silently
+   * drop into a log file.
+   */
+  EMAIL_TRANSPORT: z.enum(["log", "ses"]).default("log"),
+
+  /** Public base URL of the web client, used for email deep links (FR-248). */
+  APP_BASE_URL: z.url().default("http://localhost:3000"),
+
+  /** Outbox relay poll interval in the worker process (F-71). */
+  OUTBOX_RELAY_POLL_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(5_000),
+
+  /** Max outbox events examined per relay pass. */
+  OUTBOX_RELAY_BATCH_SIZE: z.coerce.number().int().positive().default(50),
+
   LOGIN_MAX_FAILED_ATTEMPTS: z.coerce.number().int().positive().default(5),
   LOGIN_FAILURE_WINDOW_MINUTES: positiveMinutes.default(15),
   LOGIN_LOCKOUT_BASE_COOLDOWN_MINUTES: positiveMinutes.default(15),
@@ -179,6 +202,15 @@ export const EnvironmentSchema = z.object({
       path: ["LOGIN_LOCKOUT_MAX_COOLDOWN_MINUTES"],
       message:
         "must be >= LOGIN_LOCKOUT_BASE_COOLDOWN_MINUTES (the base cooldown would never apply otherwise)",
+    });
+  }
+
+  if (data.NODE_ENV === "production" && data.EMAIL_TRANSPORT === "log") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["EMAIL_TRANSPORT"],
+      message:
+        "the log-only email transport must not run in production (transactional email would be silently dropped)",
     });
   }
 

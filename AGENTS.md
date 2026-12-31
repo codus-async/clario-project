@@ -4,7 +4,7 @@ Clario is a multi-tenant SaaS for the final-year project lifecycle in Nigerian t
 
 ## 1. Tech stack
 
-- **Backend**: Express 5 + TypeScript (ESM), `backend/src/server.ts` → `app.ts`; feature modules in `backend/src/modules/<name>/` (routes/controller/service/schemas/deps per module).
+- **Backend**: Express 5 + TypeScript (ESM), `backend/src/server.ts` → `app.ts`; feature modules in `backend/src/modules/<name>/` (routes/controller/service/schemas/deps per module). Background work runs in a separate worker process, `backend/src/worker.ts` (today: the F-71 outbox relay).
 - **Database**: PostgreSQL 16 with **Row-Level Security** as the tenant-isolation enforcement layer (`clario_app_role`, `tenant_isolation_policy`, forced RLS).
 - **Cache/queue**: Redis 7 + **BullMQ** workers (idempotent, retry-safe jobs; external side effects go through the transactional outbox).
 - **Validation/errors**: **Zod** at all boundaries; **RFC 9457 Problem Details** error envelopes (`shared/src/schemas/problem-details.ts`, `backend/src/errors/problem-details.ts`).
@@ -45,9 +45,11 @@ These are enforced in the database (`docs/clario_mvp_schema.sql` + migrations) a
 
 ### 3.5 Append-only audit log (F-82)
 - `audit_logs` is strictly immutable: a `BEFORE UPDATE OR DELETE` trigger raises `TAMPER_PROTECTION_VIOLATION`, plus `REVOKE UPDATE, DELETE ... FROM clario_app_role`. Rows form a per-institution hash chain (`previous_row_hash` → `row_integrity_hash`, sequence numbers). Never write UPDATE/DELETE paths for it.
+- Write audit rows through `backend/src/infrastructure/audit/audit-writer.ts`: `appendAuditRecord(tx, …)` inside the caller's transaction (atomic with the mutation), or `AuditWriter.append(…)` standalone for security events. The chain itself is computed by the `compute_audit_hash_before_insert` trigger (per-institution advisory lock), so application code never supplies hashes. PEP denials already append `UNAUTHORIZED_ACCESS_ATTEMPT` records via `pep.audit-sink.ts`.
 
 ### 3.6 Transactional outbox (F-71–F-75)
-- External side effects — notifications/emails (F-71 transactional email, F-72 in-app, F-73 dispatch, F-74 overdue, F-75 decision notifications) — are recorded as `transactional_outbox_events` **inside the business transaction** and dispatched after commit by a relay/worker (BullMQ). A notification/email failure must never roll back the academic or administrative operation (BR-NEW-04c); jobs must be idempotent.
+- External side effects — notifications/emails (F-71 transactional email, F-72 in-app, F-73 dispatch, F-74 overdue, F-75 decision notifications) — are recorded as `transactional_outbox_events` **inside the business transaction** and dispatched after commit by the outbox relay in the worker process (`backend/src/worker.ts`, `infrastructure/outbox/`). A notification/email failure must never roll back the academic or administrative operation (BR-NEW-04c); jobs must be idempotent.
+- The relay claims, dispatches and marks each event in one transaction (`FOR UPDATE SKIP LOCKED`), purges the payload on success (payloads can carry live credentials), and leaves failed events unprocessed with in-process exponential backoff. Event types are constants in `infrastructure/outbox/outbox-events.ts`; templates render in `email-templates.ts` (only `AUTH_PASSWORD_RESET_REQUESTED` so far). Email goes through the `EmailSender` port — only the log-only dev transport exists (`EMAIL_TRANSPORT=log`, rejected in production; `ses` fails worker startup until its adapter lands with F-73).
 
 ## 4. Specification index (`/docs`)
 
@@ -108,6 +110,7 @@ pnpm --filter backend test
 - `infrastructure/docker/docker-compose.yml` runs Postgres 16 on host port **5433** and Redis 7 on **6380** (non-default ports, to avoid clashes with other local containers). `.env.example` already points `DATABASE_URL`/`DIRECT_URL`/`REDIS_URL` at those ports — keep them aligned. Compose reads `POSTGRES_PASSWORD` from the environment.
 - `OUTBOX_PAYLOAD_ENCRYPTION_KEY` (base64, 32 bytes) is **required**: it encrypts the live credentials carried by transactional-outbox payloads (F-71). `.env.example` ships a development placeholder that the config rejects when `NODE_ENV=production`.
 - Backend dev: `pnpm --filter backend dev` (tsx watch, `PORT=3000`). `next dev` also defaults to port 3000 — pick another port when running both.
+- Worker dev: `pnpm --filter backend worker` (outbox relay; built form `pnpm --filter backend start:worker`). It needs only PostgreSQL — no Redis until BullMQ jobs land. Relay poll/batch and email transport are env-configured (`OUTBOX_RELAY_*`, `EMAIL_TRANSPORT`, `APP_BASE_URL` for email deep links); in development the log transport prints email bodies so password-reset links are reachable.
 
 ## 7. Prisma and schema (easy to get wrong)
 

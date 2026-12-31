@@ -1,0 +1,252 @@
+import pino from "pino";
+import { describe, expect, it } from "vitest";
+
+import {
+  LogEmailSender,
+  type EmailMessage,
+  type EmailSender,
+} from "../../../infrastructure/outbox/email-sender.js";
+import {
+  EmailTemplateRenderer,
+  UnknownOutboxEventTypeError,
+  type OutboxEventRecord,
+} from "../../../infrastructure/outbox/email-templates.js";
+import { AUTH_PASSWORD_RESET_REQUESTED_EVENT } from "../../../infrastructure/outbox/outbox-events.js";
+import {
+  OutboxRelay,
+  type OutboxEventStore,
+} from "../../../infrastructure/outbox/outbox-relay.js";
+import { PayloadCipher } from "../../../infrastructure/security/payload-cipher.js";
+
+const KEY = "Y2xhcmlvLWRldi1vbmx5LXBheWxvYWQta2V5LTAwMDA=";
+const USER_ID = "22222222-2222-4222-8222-222222222222";
+const EVENT_ID = "55555555-5555-4555-8555-555555555555";
+const RAW_TOKEN = "raw-single-use-reset-token";
+
+const silentLogger = pino({ level: "silent" });
+
+function passwordResetEvent(
+  overrides: Partial<OutboxEventRecord> = {},
+): OutboxEventRecord {
+  const cipher = new PayloadCipher(KEY);
+  return {
+    id: EVENT_ID,
+    institutionId: "11111111-1111-4111-8111-111111111111",
+    eventType: AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+    aggregateType: "user",
+    aggregateId: USER_ID,
+    payload: {
+      email: "ada@example.edu",
+      full_name: "Ada Lovelace",
+      token_encrypted: cipher.encrypt(
+        RAW_TOKEN,
+        `${USER_ID}|${AUTH_PASSWORD_RESET_REQUESTED_EVENT}`,
+      ),
+      expires_at_utc: "2026-12-31T15:00:00.000Z",
+    },
+    createdAt: new Date("2026-12-31T14:30:00.000Z"),
+    ...overrides,
+  };
+}
+
+interface StoredEvent {
+  record: OutboxEventRecord;
+  processed: boolean;
+  payloadPurged: boolean;
+}
+
+/**
+ * In-memory store with the Prisma store's contract: dispatch runs against
+ * the unprocessed event, and only a successful dispatch marks it processed
+ * and purges the payload. A throwing dispatch persists nothing.
+ */
+class FakeOutboxStore implements OutboxEventStore {
+  readonly events = new Map<string, StoredEvent>();
+
+  add(record: OutboxEventRecord): void {
+    this.events.set(record.id, {
+      record,
+      processed: false,
+      payloadPurged: false,
+    });
+  }
+
+  async listUnprocessedIds(limit: number): Promise<string[]> {
+    return [...this.events.values()]
+      .filter((event) => !event.processed)
+      .slice(0, limit)
+      .map((event) => event.record.id);
+  }
+
+  async dispatchAtomically(
+    eventId: string,
+    dispatch: (event: OutboxEventRecord) => Promise<void>,
+  ): Promise<"dispatched" | "skipped"> {
+    const stored = this.events.get(eventId);
+    if (stored === undefined || stored.processed) {
+      return "skipped";
+    }
+    await dispatch(stored.record);
+    stored.processed = true;
+    stored.payloadPurged = true;
+    stored.record = { ...stored.record, payload: { purged: true } };
+    return "dispatched";
+  }
+}
+
+class RecordingSender implements EmailSender {
+  readonly messages: EmailMessage[] = [];
+  failuresRemaining = 0;
+
+  async send(message: EmailMessage): Promise<void> {
+    if (this.failuresRemaining > 0) {
+      this.failuresRemaining -= 1;
+      throw new Error("email provider unreachable");
+    }
+    this.messages.push(message);
+  }
+}
+
+function makeRelay(
+  store: FakeOutboxStore,
+  sender: EmailSender,
+  now: () => number = () => 0,
+): OutboxRelay {
+  return new OutboxRelay({
+    store,
+    renderer: new EmailTemplateRenderer({
+      cipher: new PayloadCipher(KEY),
+      appBaseUrl: "https://clario.example.edu/",
+    }),
+    emailSender: sender,
+    logger: silentLogger,
+    retryBaseDelayMs: 1_000,
+    retryMaxDelayMs: 10_000,
+    now,
+  });
+}
+
+describe("EmailTemplateRenderer (F-71)", () => {
+  it("decrypts the reset token and renders a deep link", () => {
+    const renderer = new EmailTemplateRenderer({
+      cipher: new PayloadCipher(KEY),
+      appBaseUrl: "https://clario.example.edu/",
+    });
+
+    const message = renderer.render(passwordResetEvent());
+
+    expect(message.to).toBe("ada@example.edu");
+    expect(message.subject).toContain("[Clario]");
+    expect(message.text).toContain(
+      `https://clario.example.edu/reset-password?token=${RAW_TOKEN}`,
+    );
+    expect(message.idempotencyKey).toBe(EVENT_ID);
+  });
+
+  it("refuses unregistered event types instead of guessing a template", () => {
+    const renderer = new EmailTemplateRenderer({
+      cipher: new PayloadCipher(KEY),
+      appBaseUrl: "https://clario.example.edu",
+    });
+
+    expect(() =>
+      renderer.render(passwordResetEvent({ eventType: "SOMETHING_ELSE" })),
+    ).toThrow(UnknownOutboxEventTypeError);
+  });
+});
+
+describe("OutboxRelay (F-71, AC-F71-01/02)", () => {
+  it("dispatches a pending event once; a replayed pass sends nothing again", async () => {
+    const store = new FakeOutboxStore();
+    store.add(passwordResetEvent());
+    const sender = new RecordingSender();
+    const relay = makeRelay(store, sender);
+
+    const first = await relay.dispatchPending();
+    expect(first).toEqual({
+      examined: 1,
+      dispatched: 1,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(sender.messages).toHaveLength(1);
+    expect(store.events.get(EVENT_ID)?.processed).toBe(true);
+    expect(store.events.get(EVENT_ID)?.payloadPurged).toBe(true);
+
+    // Relay restart / replay: a fresh relay over the same store.
+    const restarted = makeRelay(store, sender);
+    const second = await restarted.dispatchPending();
+    expect(second.dispatched).toBe(0);
+    expect(sender.messages).toHaveLength(1);
+  });
+
+  it("leaves a failed event unprocessed with its payload intact, then retries after backoff", async () => {
+    const store = new FakeOutboxStore();
+    store.add(passwordResetEvent());
+    const sender = new RecordingSender();
+    sender.failuresRemaining = 1;
+
+    let now = 0;
+    const relay = makeRelay(store, sender, () => now);
+
+    const failed = await relay.dispatchPending();
+    expect(failed).toMatchObject({ examined: 1, dispatched: 0, failed: 1 });
+    const stored = store.events.get(EVENT_ID);
+    expect(stored?.processed).toBe(false);
+    expect(stored?.payloadPurged).toBe(false);
+    expect(sender.messages).toHaveLength(0);
+
+    // Still inside the backoff window: not retried yet.
+    const tooSoon = await relay.dispatchPending();
+    expect(tooSoon.examined).toBe(0);
+
+    now = 1_001;
+    const retried = await relay.dispatchPending();
+    expect(retried).toMatchObject({ examined: 1, dispatched: 1, failed: 0 });
+    expect(sender.messages).toHaveLength(1);
+    expect(store.events.get(EVENT_ID)?.processed).toBe(true);
+  });
+
+  it("one poison event does not block the rest of the batch", async () => {
+    const store = new FakeOutboxStore();
+    store.add(
+      passwordResetEvent({
+        id: "66666666-6666-4666-8666-666666666666",
+        eventType: "UNREGISTERED_EVENT",
+      }),
+    );
+    store.add(passwordResetEvent());
+    const sender = new RecordingSender();
+    const relay = makeRelay(store, sender);
+
+    const result = await relay.dispatchPending();
+
+    expect(result).toMatchObject({ examined: 2, dispatched: 1, failed: 1 });
+    expect(sender.messages).toHaveLength(1);
+  });
+});
+
+describe("LogEmailSender (F-71 dev transport)", () => {
+  it("logs dispatch metadata without the body unless explicitly enabled", async () => {
+    const lines: string[] = [];
+    const logger = pino(
+      { level: "info" },
+      { write: (line: string) => lines.push(line) },
+    );
+    const message: EmailMessage = {
+      to: "ada@example.edu",
+      subject: "[Clario] Reset your password",
+      text: `link with ${RAW_TOKEN}`,
+      idempotencyKey: EVENT_ID,
+      eventType: AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+    };
+
+    await new LogEmailSender({ logger, includeBody: false }).send(message);
+    expect(lines.join("")).toContain("ada@example.edu");
+    expect(lines.join("")).not.toContain(RAW_TOKEN);
+
+    lines.length = 0;
+    await new LogEmailSender({ logger, includeBody: true }).send(message);
+    expect(lines.join("")).toContain(RAW_TOKEN);
+  });
+});

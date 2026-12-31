@@ -64,6 +64,7 @@ function securityEventFor(
     userId: context?.userId ?? null,
     institutionId: context?.institutionId ?? null,
     activeRole: context?.activeRole ?? null,
+    ip: req.ip ?? null,
     detail: error.message,
   };
 }
@@ -159,7 +160,7 @@ export function createPolicyEnforcementPoint(
     } catch (error) {
       if (error instanceof PepDenialError && emit !== undefined) {
         try {
-          emit(securityEventFor(req, error));
+          await emit(securityEventFor(req, error));
         } catch {
           // A failing audit sink must never turn a denial into a 500.
         }
