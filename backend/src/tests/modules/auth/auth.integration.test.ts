@@ -9,7 +9,7 @@ import { Redis } from "ioredis";
 import { Client } from "pg";
 import request from "supertest";
 import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { requestContextMiddleware } from "../../../middleware/request-context.middleware.js";
 import { errorHandler } from "../../../middleware/error-handler.js";
@@ -31,7 +31,15 @@ import { PayloadCipher } from "../../../infrastructure/security/payload-cipher.j
 import { createAuthRouter } from "../../../modules/auth/auth.routes.js";
 import { hashSingleUseToken } from "../../../modules/auth/auth.token.js";
 import { generateTotpCode } from "../../../modules/auth/auth.totp.js";
-import { createRequireSession } from "../../../modules/auth/auth.middleware.js";
+import {
+  createMfaRouteGuard,
+  createRequireSession,
+} from "../../../modules/auth/auth.middleware.js";
+import {
+  DEFAULT_PEP_OPTIONS,
+  isEnforcedPath,
+  isExemptPath,
+} from "../../../modules/access-control/pep.policy.js";
 import { AccountService } from "../../../modules/auth/auth.account.service.js";
 import { AuthService } from "../../../modules/auth/auth.service.js";
 import type { PasswordHasher, VerificationSlot } from "../../../modules/auth/auth.ports.js";
@@ -229,6 +237,11 @@ beforeAll(async () => {
   redis = new Redis(redisConnectionString, { lazyConnect: true });
   await redis.connect();
 
+  const protection = new RedisLoginProtectionStore(
+    redis,
+    testAuthConfig.protection,
+  );
+
   authService = new AuthService({
     config: testAuthConfig,
     hasher: countingHasher,
@@ -237,10 +250,7 @@ beforeAll(async () => {
     roles: new PrismaRoleAssignmentRepository(db),
     sessions: new PrismaSessionRepository(db),
     sessionStore: new RedisSessionStore(redis),
-    protection: new RedisLoginProtectionStore(
-      redis,
-      testAuthConfig.protection,
-    ),
+    protection,
     mfa: new PrismaMfaRepository(db, new PayloadCipher(OUTBOX_KEY)),
   });
 
@@ -257,11 +267,22 @@ beforeAll(async () => {
     roles: new PrismaRoleAssignmentRepository(db),
     sessionStore: new RedisSessionStore(redis),
     compromisedPasswords: new LocalCompromisedPasswordChecker(),
+    protection,
   });
 
   app = express();
   app.use(requestContextMiddleware);
   app.use(express.json());
+  // Mirrors `createApp`: the app-level MFA guard (M-3) gates every path the
+  // PEP would own, before the auth router handles the exempt prefix.
+  app.use(
+    createMfaRouteGuard({
+      authService,
+      isPepCovered: (path) =>
+        isEnforcedPath(path, DEFAULT_PEP_OPTIONS) &&
+        !isExemptPath(path, DEFAULT_PEP_OPTIONS),
+    }),
+  );
   app.use(
     "/api/v1/auth",
     createAuthRouter(authService, accountService, testAuthConfig),
@@ -892,6 +913,101 @@ describe("RedisLoginProtectionStore verification slots", () => {
   }, 30_000);
 });
 
+describe("RedisLoginProtectionStore dispatch window (H-1)", () => {
+  afterEach(async () => {
+    const keys = await redis.keys("clario:dispatch:*");
+    if (keys.length > 0) {
+      await redis.del(...keys);
+    }
+  });
+
+  it("caps dispatches per IP inside the window", async () => {
+    const store = new RedisLoginProtectionStore(redis, {
+      ...testAuthConfig.protection,
+      maxDispatchesPerWindow: 3,
+      maxDispatchesPerWindowGlobal: 100,
+    });
+    const ip = "198.51.100.10";
+
+    expect(await store.acquireDispatchSlot({ ip })).toBe(true);
+    expect(await store.acquireDispatchSlot({ ip })).toBe(true);
+    expect(await store.acquireDispatchSlot({ ip })).toBe(true);
+    // Fourth dispatch in the same window: refused, and the refusal does not
+    // consume budget for a later retry inside the window.
+    expect(await store.acquireDispatchSlot({ ip })).toBe(false);
+
+    // A different IP has its own window.
+    expect(await store.acquireDispatchSlot({ ip: "198.51.100.11" })).toBe(
+      true,
+    );
+  }, 30_000);
+
+  it("caps dispatches per forgot-password identifier across IPs", async () => {
+    const store = new RedisLoginProtectionStore(redis, {
+      ...testAuthConfig.protection,
+      maxDispatchesPerWindow: 2,
+      maxDispatchesPerWindowGlobal: 100,
+    });
+    const identifier = "victim@example.edu";
+
+    expect(
+      await store.acquireDispatchSlot({ ip: "203.0.113.1", identifier }),
+    ).toBe(true);
+    expect(
+      await store.acquireDispatchSlot({ ip: "203.0.113.2", identifier }),
+    ).toBe(true);
+    // Third dispatch for the same identifier from a fresh IP: refused —
+    // rotating the source IP does not buy extra mail.
+    expect(
+      await store.acquireDispatchSlot({ ip: "203.0.113.3", identifier }),
+    ).toBe(false);
+    // An unrelated identifier from that IP is unaffected.
+    expect(
+      await store.acquireDispatchSlot({
+        ip: "203.0.113.3",
+        identifier: "other@example.edu",
+      }),
+    ).toBe(true);
+  }, 30_000);
+
+  it("enforces the process-wide dispatch ceiling across IPs", async () => {
+    const store = new RedisLoginProtectionStore(redis, {
+      ...testAuthConfig.protection,
+      maxDispatchesPerWindow: 100,
+      maxDispatchesPerWindowGlobal: 2,
+    });
+
+    expect(await store.acquireDispatchSlot({ ip: "198.51.100.21" })).toBe(
+      true,
+    );
+    expect(await store.acquireDispatchSlot({ ip: "198.51.100.22" })).toBe(
+      true,
+    );
+    expect(await store.acquireDispatchSlot({ ip: "198.51.100.23" })).toBe(
+      false,
+    );
+  }, 30_000);
+
+  it("keeps dispatch keys disjoint from every login-protection key", async () => {
+    const store = new RedisLoginProtectionStore(redis, {
+      ...testAuthConfig.protection,
+      maxDispatchesPerWindow: 5,
+      maxDispatchesPerWindowGlobal: 100,
+    });
+
+    await store.acquireDispatchSlot({
+      ip: "198.51.100.31",
+      identifier: "flood@example.edu",
+    });
+
+    const dispatchKeys = await redis.keys("clario:dispatch:*");
+    expect(dispatchKeys.length).toBeGreaterThan(0);
+    // Nothing was written under the login namespace: a throttled dispatch can
+    // never surface as a login lockout (SEC-04).
+    expect(await redis.keys("clario:login:*")).toHaveLength(0);
+  }, 30_000);
+});
+
 describe("F-64 account lifecycle (PostgreSQL + Redis)", () => {
   const INVITED_EMAIL = "invited.student@tena.edu.ng";
   const RESET_EMAIL = "reset.student@tena.edu.ng";
@@ -1117,6 +1233,20 @@ describe("F-65 end-to-end (PostgreSQL + Redis)", () => {
     };
   }
 
+  /**
+   * Clears the account-level enrollment so the next `POST /mfa/enroll` is a
+   * first enrollment. C-1 refuses to re-enroll an account whose enrollment
+   * is active (the seed can never be silently replaced), so every test that
+   * enrolls must start from an unenrolled row — each does a fresh login
+   * afterwards, which rebuilds the session copy from this row.
+   */
+  async function resetMfaEnrollment() {
+    await sql.query(
+      `UPDATE users SET mfa_enrolled = false, mfa_secret_encrypted = NULL, mfa_recovery_codes_hash = NULL WHERE id = $1`,
+      [mfaUserId],
+    );
+  }
+
   async function runtimeState(sessionId: string): Promise<Record<string, unknown>> {
     const raw = await redis.get(`clario:session:${sessionId}`);
     expect(raw).not.toBeNull();
@@ -1130,6 +1260,7 @@ describe("F-65 end-to-end (PostgreSQL + Redis)", () => {
   }
 
   it("enrolls and verifies against real PostgreSQL and Redis", async () => {
+    await resetMfaEnrollment();
     const { cookie, sessionId } = await loginMfaUser();
 
     const enroll = await request(app)
@@ -1194,10 +1325,11 @@ describe("F-65 end-to-end (PostgreSQL + Redis)", () => {
   }, 120_000);
 
   it("spends a recovery code exactly once at the database level", async () => {
+    await resetMfaEnrollment();
     const { cookie } = await loginMfaUser();
 
-    // Re-enroll while the challenge is outstanding: fresh codes replace the
-    // previous pair.
+    // First enrollment for the (reset) account: fresh codes are issued and
+    // the challenge stays outstanding until verification.
     const enroll = await request(app)
       .post("/api/v1/auth/mfa/enroll")
       .set("Cookie", cookie)
@@ -1301,15 +1433,49 @@ describe("F-65 end-to-end (PostgreSQL + Redis)", () => {
       ),
     ).toEqual([mfaAppointmentId]);
 
-    // `requireSession` still admits the request; the MFA gate is the
-    // separate `createRequireMfaVerified` layer.
+    // The session is now active in a mandatory-MFA role without a completed
+    // challenge: the app-level MFA guard (M-3) challenges it on a protected
+    // route outside `/api/v1` — this is the audit's regression case.
     const protectedResponse = await request(app)
       .get("/protected")
       .set("Cookie", cookie);
-    expect(protectedResponse.status).toBe(200);
-    expect(protectedResponse.body.activeRole).toBe(RoleCode.PROJECT_COORDINATOR);
+    expect(protectedResponse.status).toBe(403);
+    expect(protectedResponse.body.error.code).toBe("MFA_ENROLLMENT_REQUIRED");
 
     await request(app).post("/api/v1/auth/logout").set("Cookie", cookie);
+  }, 120_000);
+
+  it("challenges a PRE_MFA session on protected routes outside the PEP (M-3)", async () => {
+    // Logging in under a mandatory-MFA role yields a PRE_MFA session: the
+    // challenge is outstanding and the account has never enrolled.
+    const { cookie } = await loginMfaUser(RoleCode.PROJECT_COORDINATOR);
+
+    // A protected route outside `/api/v1` is gated by the app-level guard.
+    const protectedResponse = await request(app)
+      .get("/protected")
+      .set("Cookie", cookie);
+    expect(protectedResponse.status).toBe(403);
+    expect(protectedResponse.body.error.code).toBe("MFA_ENROLLMENT_REQUIRED");
+
+    // The PEP-exempt auth prefix is guarded too: `/session/context` is not
+    // on the PRE_MFA allowlist, so the challenge applies there as well.
+    const context = await request(app)
+      .put("/api/v1/auth/session/context")
+      .set("Cookie", cookie)
+      .send({ targetRole: RoleCode.STUDENT });
+    expect(context.status).toBe(403);
+    expect(context.body.error.code).toBe("MFA_ENROLLMENT_REQUIRED");
+
+    // The allowlisted PRE_MFA flows stay reachable for the same session.
+    const heartbeat = await request(app)
+      .post("/api/v1/auth/session/heartbeat")
+      .set("Cookie", cookie);
+    expect(heartbeat.status).toBe(200);
+
+    const logout = await request(app)
+      .post("/api/v1/auth/logout")
+      .set("Cookie", cookie);
+    expect(logout.status).toBe(200);
   }, 120_000);
 
   it("rejects an appointment the account does not hold", async () => {
@@ -1336,6 +1502,7 @@ describe("F-65 end-to-end (PostgreSQL + Redis)", () => {
   }, 120_000);
 
   it("rejects a stale TOTP code without spending anything", async () => {
+    await resetMfaEnrollment();
     const { cookie } = await loginMfaUser();
     const enroll = await request(app)
       .post("/api/v1/auth/mfa/enroll")

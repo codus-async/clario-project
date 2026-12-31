@@ -237,7 +237,7 @@ export type MfaVerifyRequestBodyDtoParity = [
  */
 export const sessionContextRequestBodySchema = z.strictObject({
   targetRole: roleCodeSchema,
-  coordinatorAppointmentId: z.uuid().optional(),
+  coordinatorAppointmentId: z.uuid().transform((value) => value.toLowerCase()).optional(),
 });
 
 export type SessionContextRequestBody = z.infer<

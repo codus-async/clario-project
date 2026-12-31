@@ -21,6 +21,11 @@ const LEVEL_IDENTIFIER_PREFIX = "clario:login:locklevel:id:";
 const CONC_IP_PREFIX = "clario:login:conc:ip:";
 const CONC_IDENTIFIER_PREFIX = "clario:login:conc:id:";
 const CONC_GLOBAL_KEY = "clario:login:conc:global";
+// Dispatch windows (H-1) live in their own namespace: a throttled activation
+// or password reset must never surface as a login lockout, and vice versa.
+const DISPATCH_IP_PREFIX = "clario:dispatch:ip:";
+const DISPATCH_IDENTIFIER_PREFIX = "clario:dispatch:id:";
+const DISPATCH_GLOBAL_KEY = "clario:dispatch:global";
 
 /**
  * Lifetime of one verification slot. Generous enough to cover an Argon2id
@@ -71,6 +76,57 @@ const RELEASE_VERIFICATION_SLOT_LUA = `
 for i = 1, #KEYS do
   redis.call('ZREM', KEYS[i], ARGV[1])
 end
+return 1
+`;
+
+/**
+ * Atomically counts one dispatch against a sliding window in each dimension
+ * (per-IP, optional per-identifier, process-wide) and refuses when any
+ * dimension is already at capacity. The hit is only recorded when every
+ * dimension admits it, so a refused request does not consume budget.
+ *
+ * KEYS = [ip key, (identifier key)?, global key] — the identifier key is
+ * present only when the caller supplied an identifier.
+ * ARGV = now (ms), window (ms), per-dimension max, global max, member.
+ */
+const ACQUIRE_DISPATCH_SLOT_LUA = `
+local now = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local dimensionMax = tonumber(ARGV[3])
+local globalMax = tonumber(ARGV[4])
+local member = ARGV[5]
+
+local ipKey = KEYS[1]
+local globalKey = KEYS[#KEYS]
+local idKey = nil
+if #KEYS == 3 then
+  idKey = KEYS[2]
+end
+
+redis.call('ZREMRANGEBYSCORE', ipKey, '-inf', now - windowMs)
+redis.call('ZREMRANGEBYSCORE', globalKey, '-inf', now - windowMs)
+if idKey then
+  redis.call('ZREMRANGEBYSCORE', idKey, '-inf', now - windowMs)
+end
+
+if redis.call('ZCARD', ipKey) >= dimensionMax then
+  return 0
+end
+if idKey and redis.call('ZCARD', idKey) >= dimensionMax then
+  return 0
+end
+if redis.call('ZCARD', globalKey) >= globalMax then
+  return 0
+end
+
+redis.call('ZADD', ipKey, now, member)
+redis.call('PEXPIRE', ipKey, windowMs + 1000)
+if idKey then
+  redis.call('ZADD', idKey, now, member)
+  redis.call('PEXPIRE', idKey, windowMs + 1000)
+end
+redis.call('ZADD', globalKey, now, member)
+redis.call('PEXPIRE', globalKey, windowMs + 1000)
 return 1
 `;
 
@@ -203,6 +259,31 @@ export class RedisLoginProtectionStore implements LoginProtectionStore {
       `${CONC_IDENTIFIER_PREFIX}${input.identifier}`,
       CONC_GLOBAL_KEY,
     ];
+  }
+
+  async acquireDispatchSlot(input: {
+    ip: string;
+    identifier?: string;
+  }): Promise<boolean> {
+    const now = Date.now();
+    const windowMs = this.config.dispatchWindowMinutes * 60_000;
+    const keys = [`${DISPATCH_IP_PREFIX}${normalizeIp(input.ip)}`];
+    if (input.identifier !== undefined && input.identifier.length > 0) {
+      keys.push(`${DISPATCH_IDENTIFIER_PREFIX}${input.identifier}`);
+    }
+    keys.push(DISPATCH_GLOBAL_KEY);
+
+    const outcome = await this.client.eval(
+      ACQUIRE_DISPATCH_SLOT_LUA,
+      keys.length,
+      ...keys,
+      String(now),
+      String(windowMs),
+      String(this.config.maxDispatchesPerWindow),
+      String(this.config.maxDispatchesPerWindowGlobal),
+      `${String(now)}:${randomUUID()}`,
+    );
+    return Number(outcome) === 1;
   }
 
   private failIpKey(ip: string): string {

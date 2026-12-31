@@ -124,3 +124,78 @@ export function createRequireMfaVerified(
     next();
   };
 }
+
+/**
+ * Paths that stay reachable without a satisfied MFA state — and, for the
+ * public flows, without a session at all (M-3, design D3):
+ *
+ * - the unauthenticated F-64 flows (login, activation, password forgot and
+ *   reset) — they must work precisely when there is no verified session;
+ * - the PRE_MFA challenge flows (`/mfa/enroll`, `/mfa/verify`) plus logout
+ *   and heartbeat, which a session in the middle of the challenge needs.
+ *
+ * Everything else under a non-PEP-covered path is guarded fail-closed.
+ */
+const PRE_MFA_ALLOWLIST = new Set([
+  "/api/v1/auth/login",
+  "/api/v1/auth/activate",
+  "/api/v1/auth/password/forgot",
+  "/api/v1/auth/password/reset",
+  "/api/v1/auth/mfa/enroll",
+  "/api/v1/auth/mfa/verify",
+  "/api/v1/auth/logout",
+  "/api/v1/auth/session/heartbeat",
+]);
+
+/**
+ * The app-level MFA guard (M-3, FR-048, SEC-06): mounts the session +
+ * `assertMfaSatisfied` pair on every path the F-66 PEP does not already
+ * gate, so a protected route mounted outside `/api/v1` — or under the
+ * PEP-exempt `/api/v1/auth` prefix — can never be reached by a `PRE_MFA`
+ * session.
+ *
+ * `isPepCovered` tells the guard which paths the PEP already gates (session
+ * and MFA are gates 1 and 3 there); those are skipped so the session is
+ * resolved exactly once per request. The predicate is injected because the
+ * PEP's path options live in `pep.policy`, which must not be imported from
+ * this module's dependency direction.
+ */
+export function createMfaRouteGuard(deps: {
+  authService: AuthService;
+  isPepCovered: (path: string) => boolean;
+}): RequestHandler {
+  const requireSession = createRequireSession(deps.authService);
+
+  return (req, res, next) => {
+    if (deps.isPepCovered(req.path) || PRE_MFA_ALLOWLIST.has(req.path)) {
+      next();
+      return;
+    }
+
+    // Fail closed: resolve the session first (unauthenticated requests get
+    // the normal 401), then require a satisfied MFA state.
+    requireSession(req, res, (error) => {
+      if (error !== undefined && error !== null) {
+        next(error);
+        return;
+      }
+      const context = req.authContext;
+      if (context === undefined) {
+        next(
+          new AppError(
+            ERROR_CODES.UNAUTHENTICATED,
+            "Authentication credentials were not provided.",
+          ),
+        );
+        return;
+      }
+      try {
+        deps.authService.assertMfaSatisfied(context);
+      } catch (mfaError) {
+        next(mfaError);
+        return;
+      }
+      next();
+    });
+  };
+}
