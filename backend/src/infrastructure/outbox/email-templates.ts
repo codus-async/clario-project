@@ -2,13 +2,17 @@ import { z } from "zod";
 
 import type { PayloadCipher } from "../security/payload-cipher.js";
 import type { EmailMessage } from "./email-sender.js";
-import { AUTH_PASSWORD_RESET_REQUESTED_EVENT } from "./outbox-events.js";
+import {
+  AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+  INSTITUTION_ONBOARDING_INVITATION_EVENT,
+} from "./outbox-events.js";
 
 /**
  * Rendering of outbox events into transactional emails (F-71).
  *
  * Only the event types producers actually emit are registered here — today
- * that is the F-64 password-reset request. An unregistered event type is a
+ * that is the F-64 password-reset request and the F-01 institution
+ * onboarding invitation. An unregistered event type is a
  * hard error: the relay leaves the row unprocessed (and logs it) rather than
  * guessing at a template or silently dropping the notification. The F-72–
  * F-75 catalogue, tenant branding and HTML bodies land with those features.
@@ -51,6 +55,15 @@ const passwordResetPayloadSchema = z.object({
   expires_at_utc: z.iso.datetime(),
 });
 
+/** F-01 onboarding invitation payload (institution.service.ts producer). */
+const onboardingInvitationPayloadSchema = z.object({
+  institution_id: z.uuid(),
+  email: z.email(),
+  full_name: z.string().min(1),
+  token_encrypted: z.string().min(1),
+  expires_at_utc: z.iso.datetime(),
+});
+
 export interface EmailTemplateRendererOptions {
   cipher: PayloadCipher;
   /** Public base URL of the web client, for deep links (no trailing slash). */
@@ -70,6 +83,8 @@ export class EmailTemplateRenderer {
     switch (event.eventType) {
       case AUTH_PASSWORD_RESET_REQUESTED_EVENT:
         return this.renderPasswordReset(event);
+      case INSTITUTION_ONBOARDING_INVITATION_EVENT:
+        return this.renderOnboardingInvitation(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -107,6 +122,46 @@ export class EmailTemplateRenderer {
         resetUrl,
         "",
         "If you did not request this, you can ignore this email — your password will not change.",
+      ].join("\n"),
+      idempotencyKey: event.id,
+      eventType: event.eventType,
+    };
+  }
+
+  private renderOnboardingInvitation(event: OutboxEventRecord): EmailMessage {
+    const parsed = onboardingInvitationPayloadSchema.safeParse(event.payload);
+    if (!parsed.success) {
+      throw new OutboxPayloadValidationError(
+        event.eventType,
+        parsed.error.issues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; "),
+      );
+    }
+    const payload = parsed.data;
+
+    // The envelope AAD binds the token to the invited user and event type;
+    // the F-01 producer encrypted it with exactly this pair
+    // (institution.service.ts).
+    const token = this.cipher.decrypt(
+      payload.token_encrypted,
+      `${event.aggregateId}|${event.eventType}`,
+    );
+    const activateUrl = `${this.appBaseUrl}/activate?token=${encodeURIComponent(token)}`;
+    const expiresAt = new Date(payload.expires_at_utc).toUTCString();
+
+    return {
+      to: payload.email,
+      subject: "[Clario] Activate your institutional admin account",
+      text: [
+        `Hello ${payload.full_name},`,
+        "",
+        "Your institution has been registered on Clario, and you have been",
+        "invited as its initial Institutional Admin.",
+        `Open this link to activate your account and choose a password (valid until ${expiresAt}):`,
+        activateUrl,
+        "",
+        "If you were not expecting this invitation, you can ignore this email.",
       ].join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,

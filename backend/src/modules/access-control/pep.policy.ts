@@ -445,6 +445,36 @@ export function evaluateActiveRole(
 }
 
 // ---------------------------------------------------------------------------
+// Gate 2b — platform-admin path boundary (FR-230, AC-F01-04)
+// ---------------------------------------------------------------------------
+
+/**
+ * Every `/api/v1/platform/...` route is a Platform Admin surface (REST §3).
+ * An authenticated Institutional Admin or Project Coordinator must be denied
+ * with `403 OUT_OF_ASSIGNMENT_SCOPE` before any handler runs, while a
+ * Platform Admin session proceeds to the MFA gate (SEC-06). This is a pure
+ * path/role check: it deliberately runs *before* `evaluateMfa` so a platform
+ * admin without verified MFA still receives `MFA_ENROLLMENT_REQUIRED` rather
+ * than a scope denial.
+ */
+export function evaluatePlatformAdminPath(
+  context: AuthSessionContext,
+  path: string,
+  options: PepOptions = DEFAULT_PEP_OPTIONS,
+): void {
+  if (!isPlatformAdminPath(path, options)) {
+    return;
+  }
+  if (context.activeRole !== RoleCode.PLATFORM_ADMIN) {
+    throw denial(
+      ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
+      "role",
+      "Platform administration routes require an active PLATFORM_ADMIN role (FR-230, AC-F01-04).",
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Gate 3 — MFA (SEC-06, FR-048, FR-222)
 // ---------------------------------------------------------------------------
 

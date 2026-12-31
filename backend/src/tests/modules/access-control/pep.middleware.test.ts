@@ -386,6 +386,66 @@ describe("gate 2: active role", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Gate 2b — platform-admin path boundary
+// ---------------------------------------------------------------------------
+
+describe("gate 2b: platform-admin path", () => {
+  it("denies an Institutional Admin on a platform route (AC-F01-04)", async () => {
+    const { app, events } = buildApp(adminSession());
+
+    const response = await request(app).get("/api/v1/platform/institutions");
+
+    expectProblem(response, 403, "OUT_OF_ASSIGNMENT_SCOPE");
+    expect(events[0]?.gate).toBe("role");
+  });
+
+  it("denies a Coordinator on a platform route (AC-F01-04)", async () => {
+    const { app } = buildApp(coordinatorSession());
+
+    const response = await request(app).get("/api/v1/platform/institutions");
+
+    expectProblem(response, 403, "OUT_OF_ASSIGNMENT_SCOPE");
+  });
+
+  it("gives a platform admin without MFA MFA_ENROLLMENT_REQUIRED, not a scope denial (SEC-06)", async () => {
+    const { app, events } = buildApp(
+      sessionContext({
+        assignedRoles: [RoleCode.PLATFORM_ADMIN],
+        activeRole: RoleCode.PLATFORM_ADMIN,
+        institutionId: null,
+        institutionName: null,
+        institutionCode: null,
+        mfaRequired: true,
+        mfaVerified: false,
+      }),
+    );
+
+    const response = await request(app).get("/api/v1/platform/institutions");
+
+    expectProblem(response, 403, "MFA_ENROLLMENT_REQUIRED");
+    expect(events[0]?.gate).toBe("mfa");
+  });
+
+  it("lets a verified platform admin reach a platform route", async () => {
+    const { app } = buildApp(
+      sessionContext({
+        assignedRoles: [RoleCode.PLATFORM_ADMIN],
+        activeRole: RoleCode.PLATFORM_ADMIN,
+        institutionId: null,
+        institutionName: null,
+        institutionCode: null,
+        mfaRequired: true,
+        mfaVerified: true,
+      }),
+    );
+
+    const response = await request(app).get("/api/v1/platform/institutions");
+
+    expect(response.status).toBe(200);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Gate 3 — MFA
 // ---------------------------------------------------------------------------
 

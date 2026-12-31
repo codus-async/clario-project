@@ -36,6 +36,26 @@ import { prisma } from "../database/prisma.js";
 export const AUDIT_OUTCOMES = ["SUCCESS", "DENIED", "FAILED"] as const;
 export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
 
+/**
+ * F-01/F-02 administrative action codes recorded in `audit_logs` (FR-281).
+ * The F-82 catalog stores `action_code` as free text; these constants keep
+ * the platform and billing modules from scattering string literals. (Moved
+ * here from the F-01 branch's duplicate `audit-log.ts` helper when that stack
+ * was rebased onto the Step 0 audit writer — one writer, one catalog.)
+ */
+export const AUDIT_ACTIONS = {
+  INSTITUTION_CREATED: "INSTITUTION_CREATED",
+  INSTITUTION_METADATA_UPDATED: "INSTITUTION_METADATA_UPDATED",
+  INSTITUTION_STATUS_CHANGED: "INSTITUTION_STATUS_CHANGED",
+  INSTITUTION_ARCHIVE_EXPORT_REQUESTED: "INSTITUTION_ARCHIVE_EXPORT_REQUESTED",
+  PLAN_CREATED: "PLAN_CREATED",
+  PLAN_UPDATED: "PLAN_UPDATED",
+  PLAN_ARCHIVED: "PLAN_ARCHIVED",
+} as const;
+
+export type AuditActionCode =
+  (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
+
 /** Replaced by the hash-chain trigger on every insert; never persisted. */
 const PLACEHOLDER_ROW_HASH = "0".repeat(64);
 

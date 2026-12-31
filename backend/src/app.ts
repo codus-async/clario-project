@@ -10,6 +10,7 @@ import {
   mfaRouteGuard,
 } from "./modules/auth/auth.dependencies.js";
 import { policyEnforcementPoint } from "./modules/access-control/pep.dependencies.js";
+import { platformRouter } from "./modules/platform/platform.dependencies.js";
 
 export function createApp(): Express {
   const app = express();
@@ -35,6 +36,9 @@ export function createApp(): Express {
   app.use(mfaRouteGuard);
   app.use("/api/v1/auth", authRouter);
   app.use(policyEnforcementPoint);
+  // F-01 platform administration is mounted *after* the PEP so every request
+  // has passed the platform-admin + MFA gates (D1).
+  app.use("/api/v1/platform", platformRouter);
 
   app.use(errorHandler);
 
