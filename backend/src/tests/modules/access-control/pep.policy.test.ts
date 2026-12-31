@@ -16,6 +16,7 @@ import {
   evaluateActiveRole,
   evaluateConfidentiality,
   evaluateMfa,
+  evaluatePlatformAdminPath,
   evaluateSessionWindow,
   evaluateSubscription,
   isConfidentialAcademicPath,
@@ -271,6 +272,70 @@ describe("evaluateActiveRole (gate 2)", () => {
   it("denies a header naming a role the account does not hold", () => {
     expectDenial(
       () => evaluateActiveRole(sessionContext(), RoleCode.PLATFORM_ADMIN),
+      "OUT_OF_ASSIGNMENT_SCOPE",
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Gate 2b — platform-admin path boundary
+// ---------------------------------------------------------------------------
+
+describe("evaluatePlatformAdminPath (gate 2b)", () => {
+  const platformAdmin = sessionContext({
+    assignedRoles: [RoleCode.PLATFORM_ADMIN],
+    activeRole: RoleCode.PLATFORM_ADMIN,
+    institutionId: null,
+    institutionName: null,
+    institutionCode: null,
+    mfaRequired: true,
+    mfaVerified: true,
+  });
+
+  it("allows a Platform Admin on a platform route", () => {
+    expect(() =>
+      evaluatePlatformAdminPath(
+        platformAdmin,
+        "/api/v1/platform/institutions",
+        OPTIONS,
+      ),
+    ).not.toThrow();
+  });
+
+  it("ignores non-platform routes for any role", () => {
+    expect(() =>
+      evaluatePlatformAdminPath(sessionContext(), "/api/v1/projects", OPTIONS),
+    ).not.toThrow();
+  });
+
+  it("denies an Institutional Admin on a platform route (AC-F01-04)", () => {
+    const admin = sessionContext({
+      assignedRoles: [RoleCode.INSTITUTIONAL_ADMIN],
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    const error = expectDenial(
+      () =>
+        evaluatePlatformAdminPath(
+          admin,
+          "/api/v1/platform/institutions",
+          OPTIONS,
+        ),
+      "OUT_OF_ASSIGNMENT_SCOPE",
+    );
+    expect((error as PepDenialError).gate).toBe("role");
+    expect(error.status).toBe(403);
+  });
+
+  it("denies a Project Coordinator on a platform route (AC-F01-04)", () => {
+    expectDenial(
+      () =>
+        evaluatePlatformAdminPath(
+          coordinatorSession(),
+          "/api/v1/platform/institutions",
+          OPTIONS,
+        ),
       "OUT_OF_ASSIGNMENT_SCOPE",
     );
   });

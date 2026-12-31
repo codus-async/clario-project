@@ -10,3 +10,10 @@
 /** Password-reset email carrying the encrypted single-use token (F-64). */
 export const AUTH_PASSWORD_RESET_REQUESTED_EVENT =
   "AUTH_PASSWORD_RESET_REQUESTED";
+
+/**
+ * Onboarding invitation for a new institution's initial Institutional Admin
+ * (F-01, FR-002), carrying the encrypted single-use activation token.
+ */
+export const INSTITUTION_ONBOARDING_INVITATION_EVENT =
+  "INSTITUTION_ONBOARDING_INVITATION";
