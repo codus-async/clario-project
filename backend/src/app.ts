@@ -10,6 +10,7 @@ import {
   mfaRouteGuard,
 } from "./modules/auth/auth.dependencies.js";
 import { policyEnforcementPoint } from "./modules/access-control/pep.dependencies.js";
+import { billingRouter } from "./modules/billing/billing.dependencies.js";
 import { platformRouter } from "./modules/platform/platform.dependencies.js";
 
 export function createApp(): Express {
@@ -36,9 +37,12 @@ export function createApp(): Express {
   app.use(mfaRouteGuard);
   app.use("/api/v1/auth", authRouter);
   app.use(policyEnforcementPoint);
-  // F-01 platform administration is mounted *after* the PEP so every request
-  // has passed the platform-admin + MFA gates (D1).
+  // F-01/F-02 platform administration is mounted *after* the PEP so every
+  // request has passed the platform-admin + MFA gates (D1). Both routers share
+  // the prefix; Express falls through from the platform router to billing when
+  // no institution route matches.
   app.use("/api/v1/platform", platformRouter);
+  app.use("/api/v1/platform", billingRouter);
 
   app.use(errorHandler);
 
