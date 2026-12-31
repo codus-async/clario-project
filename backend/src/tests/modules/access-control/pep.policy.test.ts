@@ -11,6 +11,7 @@ import type { AuthSessionContext } from "../../../modules/auth/auth.types.js";
 import {
   PepDenialError,
   buildTenantContext,
+  classifyRouteConfidentiality,
   collectTargetInstitutionIds,
   evaluateActiveRole,
   evaluateConfidentiality,
@@ -650,6 +651,117 @@ describe("evaluateConfidentiality (gate 4b)", () => {
     expect(
       isConfidentialAcademicPath("/api/v1/platform/submissions", OPTIONS),
     ).toBe(false);
+  });
+
+  it("denies admin contexts on unclassified routes instead of defaulting to non-confidential (M-9)", () => {
+    const admin = sessionContext({
+      assignedRoles: [RoleCode.INSTITUTIONAL_ADMIN],
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    const platformAdmin = sessionContext({
+      assignedRoles: [RoleCode.PLATFORM_ADMIN],
+      activeRole: RoleCode.PLATFORM_ADMIN,
+      institutionId: null,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+
+    // The audit's grade-route case (explicitly classified) and a route that
+    // carries no classification entry at all: both deny IA and PA.
+    for (const path of [
+      "/api/v1/projects/123/marks",
+      "/api/v1/notifications",
+    ]) {
+      expectDenial(
+        () => evaluateConfidentiality(admin, path, OPTIONS),
+        "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+      );
+      expectDenial(
+        () => evaluateConfidentiality(platformAdmin, path, OPTIONS),
+        "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+      );
+    }
+
+    // The classifier itself reports the three-way outcome the gate keys on.
+    expect(classifyRouteConfidentiality("/api/v1/projects/123/marks", OPTIONS)).toBe(
+      "confidential",
+    );
+    expect(classifyRouteConfidentiality("/api/v1/notifications", OPTIONS)).toBe(
+      "unclassified",
+    );
+    expect(classifyRouteConfidentiality("/api/v1/projects/123", OPTIONS)).toBe(
+      "non_confidential",
+    );
+
+    // Non-admin academic roles are never blocked, classified or not.
+    const supervisor = sessionContext({
+      assignedRoles: [RoleCode.PROJECT_SUPERVISOR],
+      activeRole: RoleCode.PROJECT_SUPERVISOR,
+    });
+    expect(() =>
+      evaluateConfidentiality(supervisor, "/api/v1/notifications", OPTIONS),
+    ).not.toThrow();
+  });
+
+  it("keys BR-25 on the full assigned-role set, not the active role (M-10)", () => {
+    // PA + Coordinator dual-role: switching activeRole to the academic role
+    // must not shed the admin confidentiality block.
+    const dualRoleCoordinator = sessionContext({
+      assignedRoles: [RoleCode.PLATFORM_ADMIN, RoleCode.PROJECT_COORDINATOR],
+      activeRole: RoleCode.PROJECT_COORDINATOR,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    for (const path of [
+      "/api/v1/projects/123/submissions",
+      "/api/v1/notifications", // unclassified — also denied
+    ]) {
+      expectDenial(
+        () => evaluateConfidentiality(dualRoleCoordinator, path, OPTIONS),
+        "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+      );
+    }
+    // Non-confidential metadata stays reachable for the same dual-role session.
+    expect(() =>
+      evaluateConfidentiality(
+        dualRoleCoordinator,
+        "/api/v1/projects/123",
+        OPTIONS,
+      ),
+    ).not.toThrow();
+
+    // The identical assignment with the admin role active denies identically.
+    const dualRoleAdminActive = sessionContext({
+      assignedRoles: [RoleCode.PLATFORM_ADMIN, RoleCode.PROJECT_COORDINATOR],
+      activeRole: RoleCode.PLATFORM_ADMIN,
+      institutionId: null,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    expectDenial(
+      () =>
+        evaluateConfidentiality(
+          dualRoleAdminActive,
+          "/api/v1/projects/123/submissions",
+          OPTIONS,
+        ),
+      "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+    );
+
+    // A non-admin dual-role account (AC-F14-01) is never blocked.
+    const academicDual = sessionContext({
+      assignedRoles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_EXAMINER],
+      activeRole: RoleCode.PROJECT_EXAMINER,
+    });
+    expect(() =>
+      evaluateConfidentiality(
+        academicDual,
+        "/api/v1/projects/123/submissions",
+        OPTIONS,
+      ),
+    ).not.toThrow();
   });
 });
 

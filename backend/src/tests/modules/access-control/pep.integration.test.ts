@@ -9,7 +9,7 @@ import { Redis } from "ioredis";
 import { Client } from "pg";
 import request from "supertest";
 import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { errorHandler } from "../../../middleware/error-handler.js";
 import { requestContextMiddleware } from "../../../middleware/request-context.middleware.js";
@@ -40,6 +40,11 @@ import { testAuthConfig } from "../auth/auth.fakes.js";
 const BACKEND_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
 const MIGRATIONS_DIR = join(BACKEND_ROOT, "prisma", "migrations");
+
+// Real-PostgreSQL + real-Redis test bodies (login + PEP + tenant queries)
+// run in 1–5s on a loaded dev box; the vitest 5s default made SEC-09 flake
+// under parallel file execution. Match auth.integration's explicit headroom.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 const POSTGRES_USER = "clario_admin";
 const POSTGRES_PASSWORD = "Clario_Dev_DB_2026_StrongPassword";
@@ -195,6 +200,11 @@ beforeAll(async () => {
   await redis.connect();
 
   const hasher = new Argon2PasswordHasher();
+  const protection = new RedisLoginProtectionStore(
+    redis,
+    testAuthConfig.protection,
+  );
+
   const authService = new AuthService({
     config: testAuthConfig,
     hasher,
@@ -203,10 +213,7 @@ beforeAll(async () => {
     roles: new PrismaRoleAssignmentRepository(db),
     sessions: new PrismaSessionRepository(db),
     sessionStore: new RedisSessionStore(redis),
-    protection: new RedisLoginProtectionStore(
-      redis,
-      testAuthConfig.protection,
-    ),
+    protection,
     mfa: new PrismaMfaRepository(db, new PayloadCipher(OUTBOX_KEY)),
   });
 
@@ -218,6 +225,7 @@ beforeAll(async () => {
     roles: new PrismaRoleAssignmentRepository(db),
     sessionStore: new RedisSessionStore(redis),
     compromisedPasswords: new LocalCompromisedPasswordChecker(),
+    protection,
   });
 
   app = express();

@@ -261,6 +261,7 @@ export function createAuthController(deps: AuthControllerDeps): {
     const result = await accountService.activate({
       token: body.token,
       password: body.password,
+      ip: req.ip ?? "",
     });
 
     res.status(200).json({
@@ -278,6 +279,7 @@ export function createAuthController(deps: AuthControllerDeps): {
     await accountService.requestPasswordReset({
       identifier: body.identifier,
       institutionCode: body.institutionCode,
+      ip: req.ip ?? "",
     });
 
     /**
@@ -297,6 +299,7 @@ export function createAuthController(deps: AuthControllerDeps): {
     await accountService.resetPassword({
       token: body.token,
       password: body.password,
+      ip: req.ip ?? "",
     });
 
     res.status(200).json({ success: true });

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 
 import {
+  CONFIDENTIALITY_BLOCKED_ADMIN_ROLES,
   MANDATORY_MFA_ROLES,
   RoleCode,
   type CoordinatorScopeContext,
@@ -402,6 +403,7 @@ export class AuthService {
       gracePeriodEndsAtUtc: null,
       assignedRoles,
       activeRole,
+      mfaRequiredByPolicy: user.mfaRequired,
       mfaRequired:
         user.mfaRequired || MANDATORY_MFA_ROLES.includes(activeRole),
       mfaEnrolled: user.mfaEnrolled,
@@ -544,6 +546,13 @@ export class AuthService {
       );
     }
 
+    if (state.mfaEnrolled) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        "MFA is already enrolled for this account.",
+      );
+    }
+
     const secret = generateTotpSecret();
     const recoveryCodes = generateRecoveryCodes();
     const now = new Date();
@@ -567,8 +576,19 @@ export class AuthService {
       );
     }
     if (!persisted) {
-      // The account vanished or was deactivated between the session check
-      // and this write — no authenticator may be issued for it.
+      // The fenced write matched zero rows: either the account vanished or
+      // was deactivated between the session check and the write, or a
+      // concurrent enrollment won the race (the fence rejects every later
+      // writer). Re-read so the loser is told the truth — reporting
+      // "account no longer active" for a lost race would push a legitimate
+      // user toward signing in again for no reason.
+      const current = await this.mfa.findEnrollment(state.userId);
+      if (current.enrolled) {
+        throw new AppError(
+          ERROR_CODES.VALIDATION_ERROR,
+          "MFA is already enrolled for this account.",
+        );
+      }
       throw new AppError(
         ERROR_CODES.UNAUTHENTICATED,
         "The account is no longer active.",
@@ -685,7 +705,7 @@ export class AuthService {
     await this.persistSessionUpgrade(
       upgraded,
       { mfaVerified: true },
-      { mfaVerified: false },
+      { mfaVerified: state.mfaVerified },
       "MFA verification",
     );
 
@@ -720,6 +740,24 @@ export class AuthService {
     if (!state.assignedRoles.includes(targetRole)) {
       throw scopeDenied(
         "The requested active role is not assigned to this account.",
+      );
+    }
+
+    // BR-25 (M-10): an account holding an Institutional Admin or Platform
+    // Admin role never sheds that role by switching — the confidentiality
+    // block is keyed on the full assigned-role set, and the switch itself
+    // must not mint a non-admin context for gates that read `activeRole`.
+    // Admin→admin switches stay allowed; non-admin dual-role switches
+    // (AC-F14-01) are unaffected.
+    const holdsBlockedAdminRole = state.assignedRoles.some((role) =>
+      CONFIDENTIALITY_BLOCKED_ADMIN_ROLES.includes(role),
+    );
+    if (
+      holdsBlockedAdminRole &&
+      !CONFIDENTIALITY_BLOCKED_ADMIN_ROLES.includes(targetRole)
+    ) {
+      throw scopeDenied(
+        "BR-25: an account holding an Institutional Admin or Platform Admin role cannot switch to a non-admin active role.",
       );
     }
 
@@ -779,6 +817,9 @@ export class AuthService {
     const updated: SessionState = {
       ...state,
       activeRole: targetRole,
+      mfaRequired:
+        (state.mfaRequiredByPolicy ?? state.mfaRequired) ||
+        MANDATORY_MFA_ROLES.includes(targetRole),
       coordinatorAppointments,
       activeCoordinatorScope,
       inactivityTimeoutMinutes,
@@ -947,7 +988,10 @@ export class AuthService {
 
     if (mfaMandatory && !context.mfaVerified) {
       throw new AppError(
-        ERROR_CODES.MFA_CHALLENGE_REQUIRED,
+        // The REST contract §1.3 names `MFA_ENROLLMENT_REQUIRED` as the
+        // domain error code for "mandatory-MFA role, MFA not completed";
+        // `MFA_CHALLENGE_REQUIRED` is only the `next_step` value.
+        ERROR_CODES.MFA_ENROLLMENT_REQUIRED,
         "MFA verification is required before this action can be performed.",
       );
     }

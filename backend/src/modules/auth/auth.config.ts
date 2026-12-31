@@ -25,6 +25,12 @@ export interface LoginProtectionConfig {
   maxConcurrentVerifications: number;
   /** Process-wide max concurrent Argon2id verifications. */
   maxConcurrentVerificationsGlobal: number;
+  /** Sliding window for the account-lifecycle dispatch limit (H-1). */
+  dispatchWindowMinutes: number;
+  /** Dispatches per window per IP (and per forgot-password identifier). */
+  maxDispatchesPerWindow: number;
+  /** Process-wide dispatches per window — bounds total outbound mail. */
+  maxDispatchesPerWindowGlobal: number;
 }
 
 export interface AuthConfig {
@@ -69,6 +75,10 @@ export function resolveAuthConfig(env: Environment): AuthConfig {
       maxConcurrentVerifications: env.LOGIN_MAX_CONCURRENT_VERIFICATIONS,
       maxConcurrentVerificationsGlobal:
         env.LOGIN_MAX_CONCURRENT_VERIFICATIONS_GLOBAL,
+      dispatchWindowMinutes: env.LOGIN_DISPATCH_WINDOW_MINUTES,
+      maxDispatchesPerWindow: env.LOGIN_DISPATCH_MAX_PER_WINDOW,
+      maxDispatchesPerWindowGlobal:
+        env.LOGIN_DISPATCH_MAX_PER_WINDOW_GLOBAL,
     }),
     passwordResetTokenTtlMinutes: env.PASSWORD_RESET_TOKEN_TTL_MINUTES,
   });

@@ -5,7 +5,10 @@ import { institutionTimezoneMiddleware } from "./middleware/institution-timezone
 import { requestContextMiddleware } from "./middleware/request-context.middleware.js";
 import { errorHandler } from "./middleware/error-handler.js";
 import { healthRouter } from "./modules/health/health.routes.js";
-import { authRouter } from "./modules/auth/auth.dependencies.js";
+import {
+  authRouter,
+  mfaRouteGuard,
+} from "./modules/auth/auth.dependencies.js";
 import { policyEnforcementPoint } from "./modules/access-control/pep.dependencies.js";
 
 export function createApp(): Express {
@@ -24,6 +27,12 @@ export function createApp(): Express {
   // The F-64/F-65 auth flows must stay reachable for unauthenticated and
   // PRE_MFA sessions, so they are mounted before — and exempted from — the
   // F-66 Policy Enforcement Point.
+  //
+  // The app-level MFA guard (M-3, FR-048) runs before the auth router: it
+  // fail-closes every path the PEP does not gate (the exempt `/api/v1/auth`
+  // prefix minus the PRE_MFA allowlist, and anything outside `/api/v1`),
+  // while the PEP keeps owning session + MFA for the enforced prefix.
+  app.use(mfaRouteGuard);
   app.use("/api/v1/auth", authRouter);
   app.use(policyEnforcementPoint);
 

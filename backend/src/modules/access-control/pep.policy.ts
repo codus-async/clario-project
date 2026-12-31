@@ -48,18 +48,143 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
   enforcePathPrefix: "/api/v1",
   exemptPathPrefixes: ["/api/v1/auth"],
   coordinatorPathPrefix: "/api/v1/coordinator",
-  confidentialPathSegments: [
-    "proposal",
-    "submission",
-    "document",
-    "discussion",
-    "assessment",
-    "grade",
-    "result",
-    "feedback",
-    "rationale",
-    "milestone",
-    "version",
+  /**
+   * Gate-4b route classification (BR-25, SEC-14/SEC-15, audit M-9).
+   *
+   * Ordered, first-match-wins path prefixes; `{id}` matches one arbitrary
+   * segment. Everything not matched is **unclassified** and denies
+   * Institutional/Platform Admin contexts — the gate never defaults an
+   * unknown route to non-confidential. Platform surfaces are handled
+   * separately via `platformPathSegment`.
+   *
+   * The `/api/v1/projects` metadata entry MUST stay after every
+   * `/api/v1/projects/{id}/…` record entry: it is a prefix match and would
+   * otherwise swallow the confidential record routes.
+   */
+  routeClassificationRules: [
+    // Administrative / infrastructure surfaces admins must reach.
+    {
+      prefix: "/api/v1/auth",
+      classification: "non_confidential",
+      basis: "F-64/F-65 flows; exempt from the PEP anyway",
+    },
+    {
+      prefix: "/api/v1/institutions",
+      classification: "non_confidential",
+      basis: "institution administration (FR-230 metadata)",
+    },
+    {
+      prefix: "/api/v1/users",
+      classification: "non_confidential",
+      basis: "user administration (FR-230 metadata)",
+    },
+    {
+      prefix: "/api/v1/billing",
+      classification: "non_confidential",
+      basis: "IA billing/export routes stay reachable (FR-244)",
+    },
+    {
+      prefix: "/api/v1/subscriptions",
+      classification: "non_confidential",
+      basis: "subscription administration (FR-244)",
+    },
+
+    // Confidential academic records inside the project tree (BR-25).
+    {
+      prefix: "/api/v1/projects/{id}/topic-proposals",
+      classification: "confidential",
+      basis: "topic proposals (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/submissions",
+      classification: "confidential",
+      basis: "submissions (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/documents",
+      classification: "confidential",
+      basis: "project documents (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/discussions",
+      classification: "confidential",
+      basis: "discussions (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/assessments",
+      classification: "confidential",
+      basis: "assessments (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/grades",
+      classification: "confidential",
+      basis: "grades (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/marks",
+      classification: "confidential",
+      basis: "marks/scores — the audit's unclassified-grade example (M-9)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/scores",
+      classification: "confidential",
+      basis: "scores (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/results",
+      classification: "confidential",
+      basis: "results (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/feedback",
+      classification: "confidential",
+      basis: "feedback (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/rationale",
+      classification: "confidential",
+      basis: "assessment rationale (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/milestones",
+      classification: "confidential",
+      basis: "milestones (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/versions",
+      classification: "confidential",
+      basis: "document versions (SEC-14)",
+    },
+
+    // Confidential academic records outside the project tree.
+    {
+      prefix: "/api/v1/results",
+      classification: "confidential",
+      basis: "results (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/grades",
+      classification: "confidential",
+      basis: "grades (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/marks",
+      classification: "confidential",
+      basis: "marks (SEC-14)",
+    },
+    {
+      prefix: "/api/v1/scores",
+      classification: "confidential",
+      basis: "scores (SEC-14)",
+    },
+
+    // Project list + single-project metadata (FR-230 "metadata only").
+    // LAST: this prefix would otherwise swallow every record route above.
+    {
+      prefix: "/api/v1/projects",
+      classification: "non_confidential",
+      basis: "project list and metadata only (FR-230)",
+    },
   ],
   billingPathSegments: [
     "billing",
@@ -129,20 +254,54 @@ export function isPlatformAdminPath(path: string, options: PepOptions): boolean 
 }
 
 /**
- * BR-25 / SEC-14 / SEC-15: does this route serve confidential academic
- * material (topic proposals, submissions, documents, discussions,
- * assessments, grades, results, feedback, milestones)? Project *metadata*
- * routes (`/projects/{id}`) intentionally stay unclassified so admins can
- * still see non-confidential metadata (FR-230).
+ * BR-25 / SEC-14 / SEC-15 route classification (audit M-9).
+ *
+ * Consults the explicit rule table in {@link DEFAULT_PEP_OPTIONS} (first
+ * match wins, `{id}` matches one segment) after the structural platform
+ * rule. A path matching no rule is `unclassified` — the gate treats that
+ * exactly like `confidential` for Institutional/Platform Admin contexts, so
+ * an unknown route can never default to non-confidential.
+ */
+export function classifyRouteConfidentiality(
+  path: string,
+  options: PepOptions,
+): "confidential" | "non_confidential" | "unclassified" {
+  if (isPlatformAdminPath(path, options)) {
+    return "non_confidential";
+  }
+  const pathSegments = segmentsOf(path);
+  for (const rule of options.routeClassificationRules) {
+    if (matchesPrefix(pathSegments, rule.prefix)) {
+      return rule.classification;
+    }
+  }
+  return "unclassified";
+}
+
+/**
+ * `true` only for routes explicitly classified as confidential. Prefer
+ * {@link classifyRouteConfidentiality} in gate code: `false` here also
+ * covers unclassified routes, which must still deny admin contexts.
  */
 export function isConfidentialAcademicPath(
   path: string,
   options: PepOptions,
 ): boolean {
-  if (isPlatformAdminPath(path, options)) {
+  return classifyRouteConfidentiality(path, options) === "confidential";
+}
+
+/** Prefix match: every rule segment equals the path segment at the same index. */
+function matchesPrefix(pathSegments: readonly string[], prefix: string): boolean {
+  const ruleSegments = segmentsOf(prefix);
+  if (ruleSegments.length > pathSegments.length) {
     return false;
   }
-  return matchesSegmentSubstrings(path, options.confidentialPathSegments);
+  return ruleSegments.every((segment, index) => {
+    if (segment === "{id}") {
+      return true;
+    }
+    return segment.toLowerCase() === (pathSegments[index] ?? "").toLowerCase();
+  });
 }
 
 /** FR-244: billing / renewal / data-export routes an IA must always reach. */
@@ -291,8 +450,10 @@ export function evaluateActiveRole(
 
 /**
  * Enforces the same rule as `AuthService.assertMfaSatisfied` but with the
- * PEP-specific code the F-66 contract mandates (`MFA_ENROLLMENT_REQUIRED`,
- * distinct from the auth flow's `MFA_CHALLENGE_REQUIRED`). Kept here rather
+ * The F-66 contract mandates `MFA_ENROLLMENT_REQUIRED` for this denial —
+ * the same domain code the auth flow's `assertMfaSatisfied` throws (REST
+ * contract §1.3); `MFA_CHALLENGE_REQUIRED` is only the `next_step` value.
+ * Kept here rather
  * than delegated so the gate stays a pure, unit-testable function.
  */
 export function evaluateMfa(context: AuthSessionContext): void {
@@ -429,16 +590,26 @@ export function buildTenantContext(input: TenantScopeInput): TenantContext {
  * documents, discussions, assessments, grades, results, feedback — while
  * non-confidential metadata and every route of the other four roles stay
  * reachable.
+ *
+ * The decision is keyed on the **full assigned-role set**, not the active
+ * role (M-10): BR-25 blocks these accounts unconditionally, so a dual-role
+ * admin who switches `activeRole` to an academic role must not shed the
+ * block.
  */
 export function evaluateConfidentiality(
   context: AuthSessionContext,
   path: string,
   options: PepOptions,
 ): void {
-  if (!CONFIDENTIALITY_BLOCKED_ADMIN_ROLES.includes(context.activeRole)) {
+  const holdsBlockedAdminRole = context.assignedRoles.some((role) =>
+    CONFIDENTIALITY_BLOCKED_ADMIN_ROLES.includes(role),
+  );
+  if (!holdsBlockedAdminRole) {
     return;
   }
-  if (!isConfidentialAcademicPath(path, options)) {
+  // Fail closed (M-9): only an explicit `non_confidential` classification
+  // lets an admin context through; `confidential` AND `unclassified` deny.
+  if (classifyRouteConfidentiality(path, options) === "non_confidential") {
     return;
   }
   throw denial(
