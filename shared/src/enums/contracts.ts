@@ -660,6 +660,74 @@ export interface AcademicSessionDto {
   endDate: ISODateString;
   status: AcademicSessionStatus;
   institutionTimezone: IANATimezone;
+  closedAtUtc: ISODateTimeUTC | null; // set on CLOSED (FR-037, terminal)
+  closedByUserId: UUID | null;
+}
+
+// F-09–F-12 request DTOs (wire fields are snake_case; see REST Module B).
+// The tenant is always taken from the session, never from these payloads.
+export interface CreateFacultyRequestDto {
+  name: string; // 2–150, unique per institution (FR-026)
+  code: string; // wire: code (2–20, case-insensitive unique)
+  description?: string | null;
+  status?: AcademicEntityStatus; // defaults to ACTIVE
+}
+
+export interface UpdateFacultyRequestDto {
+  name?: string;
+  code?: string;
+  description?: string | null;
+  status?: AcademicEntityStatus; // ARCHIVED blocked with active Departments (FR-027)
+}
+
+export interface CreateDepartmentRequestDto {
+  facultyId: UUID; // wire: faculty_id; must be ACTIVE, same institution (FR-028)
+  name: string; // 2–150, unique per institution (FR-029)
+  code: string; // 2–20, case-insensitive unique
+  description?: string | null;
+  status?: AcademicEntityStatus;
+}
+
+export interface UpdateDepartmentRequestDto {
+  facultyId?: UUID; // reassign parent within tenant (FR-030)
+  name?: string;
+  code?: string;
+  description?: string | null;
+  status?: AcademicEntityStatus; // ARCHIVED blocked with active Programmes (FR-030)
+}
+
+export interface CreateProgrammeRequestDto {
+  departmentId: UUID; // wire: department_id; must be ACTIVE (FR-031)
+  // facultyId is derived from the Department server-side, never client-sent.
+  name: string; // 2–150, unique per institution (FR-032)
+  code: string; // 2–25, case-insensitive unique
+  degreeAwardTitle?: string | null; // wire: degree_award_title, e.g. "B.Eng."
+  projectGuidelinesMarkdown?: string | null;
+  status?: AcademicEntityStatus;
+}
+
+export interface UpdateProgrammeRequestDto {
+  departmentId?: UUID; // reassign parent; faculty re-derived (FR-031)
+  name?: string;
+  code?: string;
+  degreeAwardTitle?: string | null;
+  projectGuidelinesMarkdown?: string | null;
+  status?: AcademicEntityStatus; // ARCHIVED blocked per FR-033
+}
+
+export interface CreateAcademicSessionRequestDto {
+  sessionLabel: string; // wire: session_label (4–50, unique per institution)
+  startDate: ISODateString; // wire: start_date (YYYY-MM-DD)
+  endDate: ISODateString; // wire: end_date; strictly after startDate (FR-035)
+  status?: AcademicSessionStatus; // UPCOMING (default) or ACTIVE; never CLOSED at create
+}
+
+export interface ChangeAcademicSessionStatusRequestDto {
+  status: AcademicSessionStatus; // UPCOMING → ACTIVE → CLOSED only; no reopen (FR-037)
+}
+
+export interface UpdateInstitutionTimezoneRequestDto {
+  timezoneIana: IANATimezone; // wire: timezone_iana (FR-036)
 }
 
 export interface InstitutionalUserDto {

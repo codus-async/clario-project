@@ -5,20 +5,19 @@ export const isoDateTimeUtcSchema = z.iso.datetime({
   local: false,
 });
 
-export const ianaTimezoneSchema = z.string().refine(
-  (value) => {
-    try {
-      new Intl.DateTimeFormat("en-US", {
-        timeZone: value,
-      });
+/** `true` when `value` is a valid IANA timezone identifier (FR-036). */
+export function isValidIanaTimezone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-      return true;
-    } catch {
-      return false;
-    }
-  },
-  "Must be a valid IANA timezone identifier"
-);
+export const ianaTimezoneSchema = z
+  .string()
+  .refine(isValidIanaTimezone, "Must be a valid IANA timezone identifier");
 
 export const koboAmountSchema = z
   .number()
