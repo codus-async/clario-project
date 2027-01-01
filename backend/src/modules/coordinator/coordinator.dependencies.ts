@@ -1,5 +1,6 @@
 import { AllocationGroupService } from "./allocation-group.service.js";
 import { CohortStudentService } from "./cohort-student.service.js";
+import { MilestoneService } from "./milestone.service.js";
 import { SupervisorAssignmentService } from "./supervisor-assignment.service.js";
 import { TopicProposalService } from "./topic-proposal.service.js";
 import { createCoordinatorController } from "./coordinator.controller.js";
@@ -34,11 +35,16 @@ export const supervisorAssignmentService = new SupervisorAssignmentService({
   dependencies: coordinatorDependencies,
 });
 
+export const milestoneService = new MilestoneService({
+  dependencies: coordinatorDependencies,
+});
+
 const coordinatorController = createCoordinatorController({
   cohortStudentService,
   allocationGroupService,
   topicProposalService,
   supervisorAssignmentService,
+  milestoneService,
 });
 
 export const coordinatorRouter =

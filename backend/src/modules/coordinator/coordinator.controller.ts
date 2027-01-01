@@ -13,6 +13,7 @@ import { AppError } from "../../errors/app-error.js";
 import { ERROR_CODES } from "../../errors/error-codes.js";
 import type { AllocationGroupService } from "./allocation-group.service.js";
 import type { CohortStudentService } from "./cohort-student.service.js";
+import type { MilestoneService } from "./milestone.service.js";
 import type { SupervisorAssignmentService } from "./supervisor-assignment.service.js";
 import type { TopicProposalService } from "./topic-proposal.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
@@ -41,6 +42,13 @@ import type {
   ListCoordinatorSupervisorsQuery,
   ReassignSupervisorBody,
 } from "./schemas/supervisor-assignment.schemas.js";
+import type {
+  CreateMilestoneBody,
+  MilestoneIdParams,
+  ReorderMilestonesBody,
+  UpdateMilestoneBody,
+  UpdateProgrammeGuidelinesBody,
+} from "./schemas/milestones.schemas.js";
 import type {
   BulkImportCohortStudentsQuery,
   CohortStudentIdParams,
@@ -80,6 +88,12 @@ export interface CoordinatorController {
   listSupervisors: RequestHandler;
   assignSupervisor: RequestHandler;
   reassignSupervisor: RequestHandler;
+  listMilestones: RequestHandler;
+  createMilestone: RequestHandler;
+  updateMilestone: RequestHandler;
+  deleteMilestone: RequestHandler;
+  reorderMilestones: RequestHandler;
+  updateProgrammeGuidelines: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
@@ -87,11 +101,13 @@ export function createCoordinatorController(deps: {
   allocationGroupService: AllocationGroupService;
   topicProposalService: TopicProposalService;
   supervisorAssignmentService: SupervisorAssignmentService;
+  milestoneService: MilestoneService;
 }): CoordinatorController {
   const cohortService = deps.cohortStudentService;
   const allocationService = deps.allocationGroupService;
   const topicService = deps.topicProposalService;
   const supervisorService = deps.supervisorAssignmentService;
+  const milestoneService = deps.milestoneService;
 
   const listStudents: RequestHandler = async (req, res) => {
     const scope = requireCoordinatorActor(req);
@@ -399,6 +415,65 @@ export function createCoordinatorController(deps: {
     );
   };
 
+  /** `GET /coordinator/milestones` (F-29/F-30 configuration + guidelines). */
+  const listMilestones: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    res.status(200).json(await milestoneService.listMilestones({ ...scope }));
+  };
+
+  /** `POST /coordinator/milestones` (FR-089/FR-093 append). */
+  const createMilestone: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<CreateMilestoneBody>(req);
+    res
+      .status(201)
+      .json(await milestoneService.createMilestone({ ...scope, body }));
+  };
+
+  /** `PATCH /coordinator/milestones/{milestone_id}` (FR-091/FR-093). */
+  const updateMilestone: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { milestone_id } = getValidatedParams<MilestoneIdParams>(req);
+    const body = getValidatedBody<UpdateMilestoneBody>(req);
+    res.status(200).json(
+      await milestoneService.updateMilestone({
+        ...scope,
+        milestoneId: milestone_id,
+        body,
+      }),
+    );
+  };
+
+  /** `DELETE /coordinator/milestones/{milestone_id}` (FR-091, decision 7). */
+  const deleteMilestone: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { milestone_id } = getValidatedParams<MilestoneIdParams>(req);
+    res.status(200).json(
+      await milestoneService.deleteMilestone({
+        ...scope,
+        milestoneId: milestone_id,
+      }),
+    );
+  };
+
+  /** `PUT /coordinator/milestones/order` (FR-091 reorder). */
+  const reorderMilestones: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<ReorderMilestonesBody>(req);
+    res
+      .status(200)
+      .json(await milestoneService.reorderMilestones({ ...scope, body }));
+  };
+
+  /** `PUT /coordinator/programme-guidelines` (FR-087). */
+  const updateProgrammeGuidelines: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<UpdateProgrammeGuidelinesBody>(req);
+    res.status(200).json(
+      await milestoneService.updateProgrammeGuidelines({ ...scope, body }),
+    );
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -422,5 +497,11 @@ export function createCoordinatorController(deps: {
     listSupervisors,
     assignSupervisor,
     reassignSupervisor,
+    listMilestones,
+    createMilestone,
+    updateMilestone,
+    deleteMilestone,
+    reorderMilestones,
+    updateProgrammeGuidelines,
   };
 }
