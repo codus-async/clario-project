@@ -16,6 +16,7 @@ import type { CohortStudentService } from "./cohort-student.service.js";
 import type { MilestoneService } from "./milestone.service.js";
 import type { SupervisorAssignmentService } from "./supervisor-assignment.service.js";
 import type { TopicProposalService } from "./topic-proposal.service.js";
+import type { WorkspaceProgressService } from "./workspace-progress.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
 import type {
   AddGroupMemberBody,
@@ -49,6 +50,10 @@ import type {
   UpdateMilestoneBody,
   UpdateProgrammeGuidelinesBody,
 } from "./schemas/milestones.schemas.js";
+import type {
+  CoordinatorProgressMonitoringQuery,
+  ListSupervisorDashboardProjectsQuery,
+} from "./schemas/workspace-progress.schemas.js";
 import type {
   BulkImportCohortStudentsQuery,
   CohortStudentIdParams,
@@ -94,6 +99,9 @@ export interface CoordinatorController {
   deleteMilestone: RequestHandler;
   reorderMilestones: RequestHandler;
   updateProgrammeGuidelines: RequestHandler;
+  getProjectWorkspace: RequestHandler;
+  listSupervisorDashboardProjects: RequestHandler;
+  coordinatorProgressMonitoring: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
@@ -102,12 +110,14 @@ export function createCoordinatorController(deps: {
   topicProposalService: TopicProposalService;
   supervisorAssignmentService: SupervisorAssignmentService;
   milestoneService: MilestoneService;
+  workspaceProgressService: WorkspaceProgressService;
 }): CoordinatorController {
   const cohortService = deps.cohortStudentService;
   const allocationService = deps.allocationGroupService;
   const topicService = deps.topicProposalService;
   const supervisorService = deps.supervisorAssignmentService;
   const milestoneService = deps.milestoneService;
+  const workspaceProgressService = deps.workspaceProgressService;
 
   const listStudents: RequestHandler = async (req, res) => {
     const scope = requireCoordinatorActor(req);
@@ -474,6 +484,56 @@ export function createCoordinatorController(deps: {
     );
   };
 
+  /** `GET /projects/{project_id}/workspace` (F-28/F-36, relationship). */
+  const getProjectWorkspace: RequestHandler = async (req, res) => {
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    res.status(200).json(
+      await workspaceProgressService.getProjectWorkspace({
+        ...projectCommand(req),
+        projectId: project_id,
+      }),
+    );
+  };
+
+  /** `GET /supervisor/dashboard/projects` (F-28/F-31, SEC-12). */
+  const listSupervisorDashboardProjects: RequestHandler = async (req, res) => {
+    const context = req.tenantContext;
+    const auth = req.authContext;
+    if (context === undefined || auth === undefined || auth.institutionId === null) {
+      throw new AppError(
+        ERROR_CODES.UNAUTHORIZED_SESSION,
+        "The request reached a supervisor handler without a policy enforcement context.",
+      );
+    }
+    const query =
+      getValidatedQuery<ListSupervisorDashboardProjectsQuery>(req);
+    res.status(200).json(
+      await workspaceProgressService.listSupervisorDashboardProjects({
+        institutionId: auth.institutionId,
+        tenantContext: context,
+        actor: {
+          userId: auth.userId,
+          activeRole: auth.activeRole,
+          ip: req.ip ?? null,
+        },
+        query,
+      }),
+    );
+  };
+
+  /** `GET /coordinator/progress-monitoring` (F-31, metadata-only). */
+  const coordinatorProgressMonitoring: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const query =
+      getValidatedQuery<CoordinatorProgressMonitoringQuery>(req);
+    res.status(200).json(
+      await workspaceProgressService.coordinatorProgressMonitoring({
+        ...scope,
+        query,
+      }),
+    );
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -503,5 +563,8 @@ export function createCoordinatorController(deps: {
     deleteMilestone,
     reorderMilestones,
     updateProgrammeGuidelines,
+    getProjectWorkspace,
+    listSupervisorDashboardProjects,
+    coordinatorProgressMonitoring,
   };
 }
