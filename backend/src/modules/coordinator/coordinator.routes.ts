@@ -31,6 +31,7 @@ import {
 import {
   assignSupervisorBodySchema,
   listCoordinatorSupervisorsQuerySchema,
+  reassignSupervisorBodySchema,
 } from "./schemas/supervisor-assignment.schemas.js";
 import {
   bulkImportCohortStudentsQuerySchema,
@@ -74,8 +75,9 @@ import {
  * (F-24): `GET /coordinator/supervisors` selector with F-25-lite
  * workload counts and `POST /coordinator/projects/assign-supervisor`
  * (single + bulk, all-or-nothing) — both under the confidential
- * coordinator prefix, so IA/PA are denied before any handler.
- * Unknown paths keep the existing 404
+ * coordinator prefix, so IA/PA are denied before any handler. Step 6
+ * adds `POST /coordinator/projects/{project_id}/reassign-supervisor`
+ * (F-27) under the same confidential prefix. Unknown paths keep the existing 404
  * behaviour.
  */
 export function createCoordinatorRouter(
@@ -164,6 +166,12 @@ export function createCoordinatorRouter(
     "/projects/assign-supervisor",
     createBodyValidator(assignSupervisorBodySchema),
     controller.assignSupervisor,
+  );
+  router.post(
+    "/projects/:project_id/reassign-supervisor",
+    createParamsValidator(projectIdParamsSchema),
+    createBodyValidator(reassignSupervisorBodySchema),
+    controller.reassignSupervisor,
   );
   router.post(
     "/groups/:group_id/members/:registration_id/transfer",

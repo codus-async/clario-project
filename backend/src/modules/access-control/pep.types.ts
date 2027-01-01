@@ -101,6 +101,15 @@ export interface RouteClassificationRule {
   readonly prefix: string;
   readonly classification: "confidential" | "non_confidential";
   readonly basis: string;
+  /**
+   * Optional depth cap (Slice 4 Step 6 F-18 sweep): the rule matches
+   * only paths with at most this many segments. The `/api/v1/projects`
+   * metadata rule uses it so an unknown deeper record route
+   * (`/projects/{id}/<anything>`) cannot inherit the non-confidential
+   * metadata classification — it falls through to unclassified and
+   * denies admin contexts (fail-closed, M-9).
+   */
+  readonly maxSegments?: number;
 }
 
 export interface PepDependencies {

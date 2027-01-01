@@ -272,6 +272,13 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       prefix: "/api/v1/projects",
       classification: "non_confidential",
       basis: "project list and metadata only (FR-230)",
+      // Depth-capped (Step 6 sweep): only `/projects` and
+      // `/projects/{id}` are metadata; any deeper segment is a record
+      // route and must match a confidential rule above or fall through
+      // to unclassified (admin contexts denied). No metadata handler
+      // is mounted in Slice 4 (decision 14) — when one lands, its
+      // serializer must carry no academic content.
+      maxSegments: 4,
     },
   ],
   billingPathSegments: [
@@ -334,10 +341,20 @@ export function isCoordinatorPath(path: string, options: PepOptions): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-/** Platform Admin surfaces (`/api/v1/platform/...`) are never academic records. */
+/**
+ * Platform Admin surfaces (`/api/v1/platform/...`) are never academic
+ * records. Only the segment immediately after `/api/v1` counts
+ * (Slice 4 Step 6 F-18 sweep): a `platform` segment deeper in the
+ * path — e.g. `/api/v1/coordinator/platform/...` or
+ * `/api/v1/projects/{id}/platform` — must not reclassify a
+ * confidential academic route as a platform surface.
+ */
 export function isPlatformAdminPath(path: string, options: PepOptions): boolean {
-  return segmentsOf(path).some(
-    (segment) => segment.toLowerCase() === options.platformPathSegment,
+  const segments = segmentsOf(path);
+  const platformSegmentIndex = segmentsOf(options.enforcePathPrefix).length;
+  return (
+    (segments[platformSegmentIndex] ?? "").toLowerCase() ===
+    options.platformPathSegment
   );
 }
 
@@ -359,6 +376,12 @@ export function classifyRouteConfidentiality(
   }
   const pathSegments = segmentsOf(path);
   for (const rule of options.routeClassificationRules) {
+    if (
+      rule.maxSegments !== undefined &&
+      pathSegments.length > rule.maxSegments
+    ) {
+      continue;
+    }
     if (matchesPrefix(pathSegments, rule.prefix)) {
       return rule.classification;
     }

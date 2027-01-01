@@ -39,6 +39,7 @@ import type {
 import type {
   AssignSupervisorBody,
   ListCoordinatorSupervisorsQuery,
+  ReassignSupervisorBody,
 } from "./schemas/supervisor-assignment.schemas.js";
 import type {
   BulkImportCohortStudentsQuery,
@@ -78,6 +79,7 @@ export interface CoordinatorController {
   respondTopicAlternative: RequestHandler;
   listSupervisors: RequestHandler;
   assignSupervisor: RequestHandler;
+  reassignSupervisor: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
@@ -383,6 +385,20 @@ export function createCoordinatorController(deps: {
       .json(await supervisorService.assignSupervisor({ ...scope, body }));
   };
 
+  /** `POST /coordinator/projects/{project_id}/reassign-supervisor` (FR-084). */
+  const reassignSupervisor: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    const body = getValidatedBody<ReassignSupervisorBody>(req);
+    res.status(200).json(
+      await supervisorService.reassignSupervisor({
+        ...scope,
+        projectId: project_id,
+        body,
+      }),
+    );
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -405,5 +421,6 @@ export function createCoordinatorController(deps: {
     respondTopicAlternative,
     listSupervisors,
     assignSupervisor,
+    reassignSupervisor,
   };
 }

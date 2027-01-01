@@ -11,6 +11,7 @@ import {
   studentCohortRegistrationDtoSchema,
   studentCohortStatusSchema,
   submitTopicProposalRequestDtoSchema,
+  supervisorReassignmentDtoSchema,
   supervisionAssignmentStatusSchema,
   supervisorTopicDecisionRequestDtoSchema,
   topicAlternativeResponseRequestDtoSchema,
@@ -242,6 +243,31 @@ describe("Slice 4 shared DTO schemas", () => {
       reassignSupervisorRequestDtoSchema.safeParse({
         newSupervisorRecordId: ID_A,
         reassignmentReason: "short",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("reassignment result DTO carries IDs/status only (FR-085)", () => {
+    const parsed = supervisorReassignmentDtoSchema.parse({
+      projectId: ID_A,
+      projectType: "INDIVIDUAL",
+      lifecycleStatus: "ACTIVE_SUPERVISION",
+      previousSupervisorRecordId: ID_B,
+      previousSupervisorUserId: ID_C,
+      previousSupervisorFullName: "Dr Alpha",
+      supervisorRecordId: ID_C,
+      supervisorUserId: ID_B,
+      supervisorFullName: "Dr Beta",
+      topicProposalId: ID_A,
+      topicStatus: "APPROVED",
+      reassignedAtUtc: "2027-01-01T00:00:00.000Z",
+      activeAssignedProjectsCount: 1,
+    });
+    expect(parsed.topicStatus).toBe("APPROVED");
+    expect(
+      supervisorReassignmentDtoSchema.safeParse({
+        ...parsed,
+        topicStatus: "NOPE",
       }).success,
     ).toBe(false);
   });

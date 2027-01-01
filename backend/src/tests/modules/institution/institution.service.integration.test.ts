@@ -553,6 +553,89 @@ describe("departments + programmes hierarchy (F-10/F-11)", () => {
         }),
       }),
     ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    // Slice 4 Step 6: cohort registration in an ACTIVE session blocks
+    // archiving even when unallocated (no project) and no coordinator
+    // appointment exists.
+    const programme3 = await service.createProgramme({
+      ...scope,
+      body: createProgrammeBodySchema.parse({
+        department_id: department.id,
+        name: "B.Eng. Mechatronics Engineering",
+        code: "BENG-MCT",
+      }),
+    });
+    const student = await sql.query<{ id: string }>(
+      `INSERT INTO users (
+         institution_id, institutional_id_number, full_name, email,
+         account_status, mfa_required
+       ) VALUES ($1, 'HIER3/STU/0001', 'Cohort Student',
+                 'cohort-hier3@example.edu', 'ACTIVE', FALSE)
+       RETURNING id`,
+      [scope.institutionId],
+    );
+    await sql.query(
+      `INSERT INTO student_project_registrations (
+         institution_id, programme_id, academic_session_id, student_user_id,
+         matriculation_number, registered_by_coordinator_id
+       ) VALUES ($1, $2, $3, $4, 'HIER3/STU/0001', $5)`,
+      [
+        scope.institutionId,
+        programme3.id,
+        session.id,
+        firstRow(student.rows).id,
+        scope.actor.userId,
+      ],
+    );
+    await expect(
+      service.updateProgramme({
+        ...scope,
+        programmeId: programme3.id,
+        body: updateProgrammeBodySchema.parse({
+          status: AcademicEntityStatus.ARCHIVED,
+        }),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    // UPCOMING-session registrations do not block (plan Step 6: ACTIVE).
+    const upcoming = await service.createAcademicSession({
+      ...scope,
+      body: createAcademicSessionBodySchema.parse({
+        session_label: "2027/2028",
+        start_date: "2027-10-01",
+        end_date: "2028-07-31",
+        status: AcademicSessionStatus.UPCOMING,
+      }),
+    });
+    const programme4 = await service.createProgramme({
+      ...scope,
+      body: createProgrammeBodySchema.parse({
+        department_id: department.id,
+        name: "B.Eng. Robotics Engineering",
+        code: "BENG-ROB",
+      }),
+    });
+    await sql.query(
+      `INSERT INTO student_project_registrations (
+         institution_id, programme_id, academic_session_id, student_user_id,
+         matriculation_number, registered_by_coordinator_id
+       ) VALUES ($1, $2, $3, $4, 'HIER3/STU/0001', $5)`,
+      [
+        scope.institutionId,
+        programme4.id,
+        upcoming.id,
+        firstRow(student.rows).id,
+        scope.actor.userId,
+      ],
+    );
+    const archivedProgramme4 = await service.updateProgramme({
+      ...scope,
+      programmeId: programme4.id,
+      body: updateProgrammeBodySchema.parse({
+        status: AcademicEntityStatus.ARCHIVED,
+      }),
+    });
+    expect(archivedProgramme4.status).toBe(AcademicEntityStatus.ARCHIVED);
   });
 });
 

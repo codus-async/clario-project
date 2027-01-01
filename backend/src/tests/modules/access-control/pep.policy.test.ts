@@ -899,6 +899,220 @@ describe("evaluateConfidentiality (gate 4b)", () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// F-18 classification sweep (Slice 4 Step 6, FR-056–FR-058, BR-25)
+// ---------------------------------------------------------------------------
+
+describe("F-18 route classification sweep (every mounted route)", () => {
+  const ID = "123";
+
+  // Every confidential surface mounted today, plus the reserved
+  // supervisor/student/examiner prefixes (no routers yet — classified
+  // ahead of producers, Step 0). IA and PA must be denied 403
+  // CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED on each (FR-058); the PEP
+  // audit sink records the denial (pep.audit-sink.test.ts).
+  const confidentialPaths = [
+    // Coordinator prefix (Modules C/D): cohort, allocation, groups,
+    // topic monitoring, supervisor selector/assignment/reassignment.
+    "/api/v1/coordinator/students",
+    "/api/v1/coordinator/students/bulk-import",
+    `/api/v1/coordinator/students/${ID}`,
+    `/api/v1/coordinator/students/${ID}/remove`,
+    "/api/v1/coordinator/allocations/individual",
+    "/api/v1/coordinator/groups",
+    `/api/v1/coordinator/groups/${ID}`,
+    `/api/v1/coordinator/groups/${ID}/submitter`,
+    `/api/v1/coordinator/groups/${ID}/members`,
+    `/api/v1/coordinator/groups/${ID}/members/${ID}/remove`,
+    `/api/v1/coordinator/groups/${ID}/members/${ID}/transfer`,
+    "/api/v1/coordinator/topic-proposals",
+    "/api/v1/coordinator/supervisors",
+    "/api/v1/coordinator/projects/assign-supervisor",
+    `/api/v1/coordinator/projects/${ID}/reassign-supervisor`,
+    // Reserved academic role prefixes.
+    "/api/v1/supervisor/projects",
+    "/api/v1/student/projects",
+    "/api/v1/examiner/projects",
+    // Per-project academic records.
+    `/api/v1/projects/${ID}/group`,
+    `/api/v1/projects/${ID}/topic-proposals`,
+    `/api/v1/projects/${ID}/topic-proposals/${ID}/decision`,
+    `/api/v1/projects/${ID}/topic-proposals/${ID}/alternative-response`,
+  ];
+
+  // Administrative/metadata surfaces an IA must keep reaching
+  // (FR-057: F-09–F-16 metadata only; FR-244 billing).
+  const nonConfidentialPaths = [
+    "/api/v1/auth/login",
+    "/api/v1/platform/institutions",
+    `/api/v1/platform/institutions/${ID}/subscription`,
+    "/api/v1/platform/subscription-plans",
+    "/api/v1/platform/admins",
+    "/api/v1/institution/billing/subscription",
+    "/api/v1/institution/billing/profile",
+    "/api/v1/institution/billing/subscription/select-plan",
+    "/api/v1/institution/profile",
+    "/api/v1/institution/timezone",
+    "/api/v1/institution/faculties",
+    `/api/v1/institution/faculties/${ID}`,
+    "/api/v1/institution/departments",
+    `/api/v1/institution/departments/${ID}`,
+    "/api/v1/institution/programmes",
+    `/api/v1/institution/programmes/${ID}`,
+    "/api/v1/institution/academic-sessions",
+    `/api/v1/institution/academic-sessions/${ID}/status`,
+    "/api/v1/institution/users",
+    "/api/v1/institution/users/bulk-import",
+    `/api/v1/institution/users/${ID}`,
+    `/api/v1/institution/users/${ID}/roles`,
+    `/api/v1/institution/users/${ID}/deactivate`,
+    `/api/v1/institution/users/${ID}/recovery-assist`,
+    "/api/v1/institution/coordinator-appointments",
+    `/api/v1/institution/coordinator-appointments/${ID}/revoke`,
+    "/api/v1/institution/supervisors",
+    `/api/v1/institution/supervisors/${ID}`,
+    // Project list/metadata shape (FR-230): no handler is mounted in
+    // Slice 4 (decision 14 — no IA project endpoint); the depth cap
+    // below keeps deeper record routes out of this classification.
+    "/api/v1/projects",
+    `/api/v1/projects/${ID}`,
+  ];
+
+  it("classifies every mounted confidential route confidential; IA/PA denied 403", () => {
+    const ia = sessionContext({
+      assignedRoles: [RoleCode.INSTITUTIONAL_ADMIN],
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    const pa = sessionContext({
+      assignedRoles: [RoleCode.PLATFORM_ADMIN],
+      activeRole: RoleCode.PLATFORM_ADMIN,
+      institutionId: null,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    for (const path of confidentialPaths) {
+      expect(classifyRouteConfidentiality(path, OPTIONS), path).toBe(
+        "confidential",
+      );
+      for (const admin of [ia, pa]) {
+        const error = expectDenial(
+          () => evaluateConfidentiality(admin, path, OPTIONS),
+          "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+        );
+        expect(error.status).toBe(403);
+      }
+    }
+  });
+
+  it("classifies every mounted admin/metadata route non-confidential", () => {
+    const ia = sessionContext({
+      assignedRoles: [RoleCode.INSTITUTIONAL_ADMIN],
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    for (const path of nonConfidentialPaths) {
+      expect(classifyRouteConfidentiality(path, OPTIONS), path).toBe(
+        "non_confidential",
+      );
+      expect(() => evaluateConfidentiality(ia, path, OPTIONS)).not.toThrow();
+    }
+  });
+
+  it("dual IA+Supervisor is denied in any context, incl. reassignment (BR-25)", () => {
+    for (const activeRole of [
+      RoleCode.INSTITUTIONAL_ADMIN,
+      RoleCode.PROJECT_SUPERVISOR,
+      RoleCode.PROJECT_COORDINATOR,
+    ]) {
+      const dual = sessionContext({
+        assignedRoles: [
+          RoleCode.INSTITUTIONAL_ADMIN,
+          RoleCode.PROJECT_SUPERVISOR,
+          RoleCode.PROJECT_COORDINATOR,
+        ],
+        activeRole,
+        mfaRequired: true,
+        mfaVerified: true,
+      });
+      for (const path of confidentialPaths) {
+        expectDenial(
+          () => evaluateConfidentiality(dual, path, OPTIONS),
+          "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+        );
+      }
+    }
+  });
+
+  it("unknown deeper project record routes do not inherit metadata classification", () => {
+    // Regression (Step 6 sweep): the `/api/v1/projects` metadata prefix
+    // previously swallowed `/projects/{id}/<anything>`, classifying an
+    // unknown record route non-confidential for IA/PA. Depth-capped:
+    // deeper paths are unclassified and deny admin contexts.
+    for (const path of [
+      `/api/v1/projects/${ID}/workspace`,
+      `/api/v1/projects/${ID}/supervision-history`,
+      `/api/v1/projects/${ID}/anything/at/all`,
+    ]) {
+      expect(classifyRouteConfidentiality(path, OPTIONS), path).toBe(
+        "unclassified",
+      );
+    }
+    const ia = sessionContext({
+      assignedRoles: [RoleCode.INSTITUTIONAL_ADMIN],
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    expectDenial(
+      () =>
+        evaluateConfidentiality(
+          ia,
+          `/api/v1/projects/${ID}/workspace`,
+          OPTIONS,
+        ),
+      "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+    );
+    // Metadata shapes themselves stay non-confidential.
+    expect(classifyRouteConfidentiality("/api/v1/projects", OPTIONS)).toBe(
+      "non_confidential",
+    );
+    expect(
+      classifyRouteConfidentiality(`/api/v1/projects/${ID}`, OPTIONS),
+    ).toBe("non_confidential");
+  });
+
+  it("a deep 'platform' segment does not reclassify academic routes", () => {
+    // Regression (Step 6 sweep): any `platform` segment anywhere used
+    // to mark the path a platform surface (non-confidential), so
+    // `/coordinator/platform/...` escaped BR-25. Only
+    // `/api/v1/platform/...` counts now.
+    expect(
+      classifyRouteConfidentiality("/api/v1/coordinator/platform/x", OPTIONS),
+    ).toBe("confidential");
+    expect(
+      classifyRouteConfidentiality(`/api/v1/projects/${ID}/platform`, OPTIONS),
+    ).toBe("unclassified");
+    expect(
+      classifyRouteConfidentiality("/api/v1/platform/institutions", OPTIONS),
+    ).toBe("non_confidential");
+    const ia = sessionContext({
+      assignedRoles: [RoleCode.INSTITUTIONAL_ADMIN],
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    expectDenial(
+      () =>
+        evaluateConfidentiality(ia, "/api/v1/coordinator/platform/x", OPTIONS),
+      "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+    );
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Gate 5 — subscription permission policy
 // ---------------------------------------------------------------------------
