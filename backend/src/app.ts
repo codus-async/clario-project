@@ -14,6 +14,7 @@ import {
   billingRouter,
   institutionBillingRouter,
 } from "./modules/billing/billing.dependencies.js";
+import { institutionRouter } from "./modules/institution/institution.dependencies.js";
 import { platformRouter } from "./modules/platform/platform.dependencies.js";
 
 export function createApp(): Express {
@@ -48,6 +49,9 @@ export function createApp(): Express {
   app.use("/api/v1/platform", billingRouter);
   // F-03 institution billing (own tenant; controller requires IA role).
   app.use("/api/v1/institution", institutionBillingRouter);
+  // F-09–F-12 institution structure (own tenant; controller requires IA
+  // role, PEP enforces verified MFA + explicit route classification).
+  app.use("/api/v1/institution", institutionRouter);
 
   app.use(errorHandler);
 

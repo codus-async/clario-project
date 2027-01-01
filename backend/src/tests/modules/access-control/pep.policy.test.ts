@@ -760,6 +760,28 @@ describe("evaluateConfidentiality (gate 4b)", () => {
       "non_confidential",
     );
 
+    // F-09–F-12 institution structure routes are explicitly classified
+    // non-confidential (Module B); an unknown /institution/* route is not.
+    for (const path of [
+      "/api/v1/institution/profile",
+      "/api/v1/institution/timezone",
+      "/api/v1/institution/faculties",
+      "/api/v1/institution/faculties/123",
+      "/api/v1/institution/departments",
+      "/api/v1/institution/departments/123",
+      "/api/v1/institution/programmes",
+      "/api/v1/institution/programmes/123",
+      "/api/v1/institution/academic-sessions",
+      "/api/v1/institution/academic-sessions/123/status",
+    ]) {
+      expect(classifyRouteConfidentiality(path, OPTIONS)).toBe(
+        "non_confidential",
+      );
+    }
+    expect(
+      classifyRouteConfidentiality("/api/v1/institution/unknown", OPTIONS),
+    ).toBe("unclassified");
+
     // Non-admin academic roles are never blocked, classified or not.
     const supervisor = sessionContext({
       assignedRoles: [RoleCode.PROJECT_SUPERVISOR],

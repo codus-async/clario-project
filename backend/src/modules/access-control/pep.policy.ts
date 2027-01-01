@@ -83,6 +83,38 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       classification: "non_confidential",
       basis: "IA subscription/billing routes stay reachable (FR-011, FR-244)",
     },
+    // F-09–F-12 institutional structure (Module B): administrative metadata
+    // an IA must reach; explicitly classified so the gate never has to guess.
+    {
+      prefix: "/api/v1/institution/profile",
+      classification: "non_confidential",
+      basis: "institution profile (FR-036)",
+    },
+    {
+      prefix: "/api/v1/institution/timezone",
+      classification: "non_confidential",
+      basis: "institution timezone setting (FR-036)",
+    },
+    {
+      prefix: "/api/v1/institution/faculties",
+      classification: "non_confidential",
+      basis: "faculty administration (F-09, FR-025–FR-027)",
+    },
+    {
+      prefix: "/api/v1/institution/departments",
+      classification: "non_confidential",
+      basis: "department administration (F-10, FR-028–FR-030)",
+    },
+    {
+      prefix: "/api/v1/institution/programmes",
+      classification: "non_confidential",
+      basis: "programme administration (F-11, FR-031–FR-033)",
+    },
+    {
+      prefix: "/api/v1/institution/academic-sessions",
+      classification: "non_confidential",
+      basis: "academic session administration (F-12, FR-034–FR-037)",
+    },
     {
       prefix: "/api/v1/billing",
       classification: "non_confidential",

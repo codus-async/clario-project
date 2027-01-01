@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import {
+  AcademicEntityStatus,
+  AcademicSessionStatus,
   AssessmentSubmissionStatus,
   ProjectLifecycleStatus,
   ProjectMilestoneState,
@@ -28,3 +30,7 @@ export const assessmentSubmissionStatusSchema = z.enum(
 );
 
 export const resultApprovalStatusSchema = z.enum(ResultApprovalStatus);
+
+export const academicEntityStatusSchema = z.enum(AcademicEntityStatus);
+
+export const academicSessionStatusSchema = z.enum(AcademicSessionStatus);
