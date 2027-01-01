@@ -134,6 +134,7 @@ beforeAll(async () => {
       runInTenantTransaction,
       auditWriter: { appendAuditRecord },
       payloadCipher: cipher,
+      sessionStore: { delete: async () => undefined },
     },
   });
 }, 300_000);
@@ -336,6 +337,7 @@ describe("InstitutionService.createInstitution (FR-001, FR-002, AC-F01-01)", () 
           },
         },
         payloadCipher: cipher,
+        sessionStore: { delete: async () => undefined },
       },
     });
 

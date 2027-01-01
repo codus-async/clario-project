@@ -5,14 +5,15 @@ import type { EmailMessage } from "./email-sender.js";
 import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
+  PLATFORM_ADMIN_INVITATION_EVENT,
 } from "./outbox-events.js";
 
 /**
  * Rendering of outbox events into transactional emails (F-71).
  *
  * Only the event types producers actually emit are registered here — today
- * that is the F-64 password-reset request and the F-01 institution
- * onboarding invitation. An unregistered event type is a
+ * that is the F-64 password-reset request, the F-01 institution onboarding
+ * invitation and the F-05 platform-admin invitation. An unregistered event type is a
  * hard error: the relay leaves the row unprocessed (and logs it) rather than
  * guessing at a template or silently dropping the notification. The F-72–
  * F-75 catalogue, tenant branding and HTML bodies land with those features.
@@ -64,6 +65,15 @@ const onboardingInvitationPayloadSchema = z.object({
   expires_at_utc: z.iso.datetime(),
 });
 
+/** F-05 platform-admin invitation payload (platform-admin.service.ts). */
+const platformAdminInvitationPayloadSchema = z.object({
+  email: z.email(),
+  full_name: z.string().min(1),
+  token_encrypted: z.string().min(1),
+  expires_at_utc: z.iso.datetime(),
+  invitation_kind: z.enum(["BOOTSTRAP", "INVITE"]),
+});
+
 export interface EmailTemplateRendererOptions {
   cipher: PayloadCipher;
   /** Public base URL of the web client, for deep links (no trailing slash). */
@@ -85,6 +95,8 @@ export class EmailTemplateRenderer {
         return this.renderPasswordReset(event);
       case INSTITUTION_ONBOARDING_INVITATION_EVENT:
         return this.renderOnboardingInvitation(event);
+      case PLATFORM_ADMIN_INVITATION_EVENT:
+        return this.renderPlatformAdminInvitation(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -158,6 +170,54 @@ export class EmailTemplateRenderer {
         "",
         "Your institution has been registered on Clario, and you have been",
         "invited as its initial Institutional Admin.",
+        `Open this link to activate your account and choose a password (valid until ${expiresAt}):`,
+        activateUrl,
+        "",
+        "If you were not expecting this invitation, you can ignore this email.",
+      ].join("\n"),
+      idempotencyKey: event.id,
+      eventType: event.eventType,
+    };
+  }
+
+  private renderPlatformAdminInvitation(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const parsed = platformAdminInvitationPayloadSchema.safeParse(
+      event.payload,
+    );
+    if (!parsed.success) {
+      throw new OutboxPayloadValidationError(
+        event.eventType,
+        parsed.error.issues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; "),
+      );
+    }
+    const payload = parsed.data;
+
+    // Same AAD binding as the other invitation producers: user + event type.
+    const token = this.cipher.decrypt(
+      payload.token_encrypted,
+      `${event.aggregateId}|${event.eventType}`,
+    );
+    const activateUrl = `${this.appBaseUrl}/activate?token=${encodeURIComponent(token)}`;
+    const expiresAt = new Date(payload.expires_at_utc).toUTCString();
+    const intro =
+      payload.invitation_kind === "BOOTSTRAP"
+        ? "You have been provisioned as the first Platform Admin for Clario."
+        : "You have been invited as a Platform Admin for Clario.";
+
+    return {
+      to: payload.email,
+      subject: "[Clario] Activate your platform admin account",
+      text: [
+        `Hello ${payload.full_name},`,
+        "",
+        intro,
+        "Platform Admin accounts require multi-factor authentication: after",
+        "activating and signing in, you will be asked to enrol an",
+        "authenticator before the platform console unlocks.",
         `Open this link to activate your account and choose a password (valid until ${expiresAt}):`,
         activateUrl,
         "",

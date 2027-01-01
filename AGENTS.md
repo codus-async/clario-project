@@ -49,7 +49,7 @@ These are enforced in the database (`docs/clario_mvp_schema.sql` + migrations) a
 
 ### 3.6 Transactional outbox (F-71–F-75)
 - External side effects — notifications/emails (F-71 transactional email, F-72 in-app, F-73 dispatch, F-74 overdue, F-75 decision notifications) — are recorded as `transactional_outbox_events` **inside the business transaction** and dispatched after commit by the outbox relay in the worker process (`backend/src/worker.ts`, `infrastructure/outbox/`). A notification/email failure must never roll back the academic or administrative operation (BR-NEW-04c); jobs must be idempotent.
-- The relay claims, dispatches and marks each event in one transaction (`FOR UPDATE SKIP LOCKED`), purges the payload on success (payloads can carry live credentials), and leaves failed events unprocessed with in-process exponential backoff. Event types are constants in `infrastructure/outbox/outbox-events.ts`; templates render in `email-templates.ts` (`AUTH_PASSWORD_RESET_REQUESTED`, `INSTITUTION_ONBOARDING_INVITATION`). Email goes through the `EmailSender` port — only the log-only dev transport exists (`EMAIL_TRANSPORT=log`, rejected in production; `ses` fails worker startup until its adapter lands with F-73).
+- The relay claims, dispatches and marks each event in one transaction (`FOR UPDATE SKIP LOCKED`), purges the payload on success (payloads can carry live credentials), and leaves failed events unprocessed with in-process exponential backoff. Event types are constants in `infrastructure/outbox/outbox-events.ts`; templates render in `email-templates.ts` (`AUTH_PASSWORD_RESET_REQUESTED`, `INSTITUTION_ONBOARDING_INVITATION`, `PLATFORM_ADMIN_INVITATION`). Email goes through the `EmailSender` port — only the log-only dev transport exists (`EMAIL_TRANSPORT=log`, rejected in production; `ses` fails worker startup until its adapter lands with F-73).
 
 ## 4. Specification index (`/docs`)
 
@@ -133,6 +133,7 @@ pnpm --filter backend test
 - `OUTBOX_PAYLOAD_ENCRYPTION_KEY` (base64, 32 bytes) is **required**: it encrypts the live credentials carried by transactional-outbox payloads (F-71). `.env.example` ships a development placeholder that the config rejects when `NODE_ENV=production`.
 - Backend dev: `pnpm --filter backend dev` (tsx watch, `PORT=3000`). `next dev` also defaults to port 3000 — pick another port when running both.
 - Worker dev: `pnpm --filter backend worker` (outbox relay; built form `pnpm --filter backend start:worker`). It needs only PostgreSQL — no Redis until BullMQ jobs land. Relay poll/batch and email transport are env-configured (`OUTBOX_RELAY_*`, `EMAIL_TRANSPORT`, `APP_BASE_URL` for email deep links); in development the log transport prints email bodies so password-reset links are reachable.
+- First Platform Admin (F-05): set `BOOTSTRAP_PLATFORM_ADMIN_NAME`/`_EMAIL` (both or neither) and run `pnpm --filter backend bootstrap:platform-admin` (built form `start:bootstrap:platform-admin`). It creates an `INVITED` admin and queues the activation email on the outbox; it no-ops once an `ACTIVE`/`INVITED` platform admin exists, so it is safe to leave configured.
 
 ## 7. Prisma and schema (easy to get wrong)
 

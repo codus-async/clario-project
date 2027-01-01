@@ -8,6 +8,7 @@ import {
   getValidatedQuery,
 } from "../../middleware/request-validation.js";
 import type { InstitutionService } from "./institution.service.js";
+import type { PlatformAdminService } from "./platform-admin.service.js";
 import type { PlatformActor } from "./platform.types.js";
 import type {
   ChangeInstitutionStatusBody,
@@ -17,6 +18,10 @@ import type {
   ListInstitutionsQuery,
   UpdateInstitutionBody,
 } from "./schemas/institution.schemas.js";
+import type {
+  InvitePlatformAdminBody,
+  PlatformAdminIdParams,
+} from "./schemas/platform-admin.schemas.js";
 
 /**
  * Normalises the Express client IP into a value the `audit_logs.actor_ip INET`
@@ -36,6 +41,7 @@ export function normalizeActorIp(ip: string | undefined): string | null {
 
 export interface PlatformControllerDeps {
   institutionService: InstitutionService;
+  platformAdminService: PlatformAdminService;
 }
 
 export interface PlatformController {
@@ -45,6 +51,9 @@ export interface PlatformController {
   updateInstitution: RequestHandler;
   changeInstitutionStatus: RequestHandler;
   initiateArchiveExport: RequestHandler;
+  listPlatformAdmins: RequestHandler;
+  invitePlatformAdmin: RequestHandler;
+  deactivatePlatformAdmin: RequestHandler;
 }
 
 function requireRequestScope(req: Request): {
@@ -152,6 +161,38 @@ export function createPlatformController(
     res.status(202).json(result);
   };
 
+  const listPlatformAdmins: RequestHandler = async (req, res) => {
+    requireRequestScope(req);
+    const result = await deps.platformAdminService.listPlatformAdmins();
+    res.status(200).json(result);
+  };
+
+  const invitePlatformAdmin: RequestHandler = async (req, res) => {
+    const body = getValidatedBody<InvitePlatformAdminBody>(req);
+    const { context, auth } = requireRequestScope(req);
+
+    const admin = await deps.platformAdminService.invitePlatformAdmin({
+      body,
+      tenantContext: context,
+      actor: actorFrom(req, auth),
+    });
+
+    res.status(201).json(admin);
+  };
+
+  const deactivatePlatformAdmin: RequestHandler = async (req, res) => {
+    const { user_id } = getValidatedParams<PlatformAdminIdParams>(req);
+    const { context, auth } = requireRequestScope(req);
+
+    const admin = await deps.platformAdminService.deactivatePlatformAdmin({
+      userId: user_id,
+      tenantContext: context,
+      actor: actorFrom(req, auth),
+    });
+
+    res.status(200).json(admin);
+  };
+
   return {
     createInstitution,
     listInstitutions,
@@ -159,5 +200,8 @@ export function createPlatformController(
     updateInstitution,
     changeInstitutionStatus,
     initiateArchiveExport,
+    listPlatformAdmins,
+    invitePlatformAdmin,
+    deactivatePlatformAdmin,
   };
 }

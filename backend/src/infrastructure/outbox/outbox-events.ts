@@ -17,3 +17,10 @@ export const AUTH_PASSWORD_RESET_REQUESTED_EVENT =
  */
 export const INSTITUTION_ONBOARDING_INVITATION_EVENT =
   "INSTITUTION_ONBOARDING_INVITATION";
+
+/**
+ * Invitation for a Platform Admin account (F-05, FR-018) — both the
+ * env-driven bootstrap of the first admin and later admin invites — carrying
+ * the encrypted single-use activation token.
+ */
+export const PLATFORM_ADMIN_INVITATION_EVENT = "PLATFORM_ADMIN_INVITATION";

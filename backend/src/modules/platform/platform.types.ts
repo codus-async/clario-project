@@ -7,12 +7,17 @@ import type {
   InstitutionTenantWire,
 } from "./institution.serializer.js";
 import type {
+  PlatformAdminListWire,
+  PlatformAdminWire,
+} from "./platform-admin.serializer.js";
+import type {
   ChangeInstitutionStatusBody,
   CreateInstitutionBody,
   InitiateArchiveExportBody,
   ListInstitutionsQuery,
   UpdateInstitutionBody,
 } from "./schemas/institution.schemas.js";
+import type { InvitePlatformAdminBody } from "./schemas/platform-admin.schemas.js";
 
 /** The authenticated actor a platform operation is attributed to. */
 export interface PlatformActor {
@@ -83,3 +88,35 @@ export interface InitiateArchiveExportResult {
   requested_at_utc: string;
   expires_at_utc: string;
 }
+
+/** Env-driven first-admin bootstrap input (F-05 Step 1). */
+export interface BootstrapPlatformAdminCommand {
+  fullName: string;
+  email: string;
+}
+
+export interface BootstrapPlatformAdminResult {
+  status: "created" | "already_exists";
+  admin: PlatformAdminWire | null;
+}
+
+/** `GET /platform/admins` result (F-05 §D). */
+export type ListPlatformAdminsResult = PlatformAdminListWire;
+
+/** `POST /platform/admins/invite` input (FR-018). */
+export interface InvitePlatformAdminCommand {
+  body: InvitePlatformAdminBody;
+  actor: PlatformActor;
+  tenantContext: TenantContext;
+}
+
+export type InvitePlatformAdminResult = PlatformAdminWire;
+
+/** `POST /platform/admins/{user_id}/deactivate` input (FR-020/FR-021). */
+export interface DeactivatePlatformAdminCommand {
+  userId: string;
+  actor: PlatformActor;
+  tenantContext: TenantContext;
+}
+
+export type DeactivatePlatformAdminResult = PlatformAdminWire;

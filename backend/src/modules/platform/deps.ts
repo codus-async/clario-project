@@ -1,9 +1,12 @@
 import { env } from "../../config/env.js";
 import type { PrismaClient } from "../../generated/prisma/client.js";
+import { RedisSessionStore } from "../../infrastructure/auth/redis-session.store.js";
 import { appendAuditRecord } from "../../infrastructure/audit/audit-writer.js";
 import { prisma } from "../../infrastructure/database/prisma.js";
 import { withTenantTransaction } from "../../infrastructure/database/tenant-transaction.js";
+import { redis } from "../../infrastructure/redis/redis.js";
 import { PayloadCipher } from "../../infrastructure/security/payload-cipher.js";
+import type { SessionStore } from "../auth/auth.ports.js";
 
 /**
  * Composition root for the F-01 platform module. It wires the shared Prisma
@@ -21,6 +24,12 @@ export interface PlatformDependencies {
   auditWriter: { appendAuditRecord: typeof appendAuditRecord };
   /** AES-256-GCM envelope cipher for outbox-carried invitation tokens (F-71). */
   payloadCipher: Pick<PayloadCipher, "encrypt">;
+  /**
+   * Runtime session state (Redis). F-05 deactivation revokes the DB session
+   * rows in its transaction, then drops the runtime copies so the next
+   * request fails closed immediately (FR-020).
+   */
+  sessionStore: Pick<SessionStore, "delete">;
 }
 
 export function createPlatformDependencies(
@@ -31,6 +40,7 @@ export function createPlatformDependencies(
     runInTenantTransaction: withTenantTransaction,
     auditWriter: { appendAuditRecord },
     payloadCipher: new PayloadCipher(env.OUTBOX_PAYLOAD_ENCRYPTION_KEY),
+    sessionStore: new RedisSessionStore(redis),
   };
 
   return { ...defaults, ...overrides };
