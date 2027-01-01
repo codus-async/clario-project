@@ -9,6 +9,18 @@ import {
 import { createCsvUploadMiddleware } from "../../infrastructure/csv-import/csv-upload.js";
 import type { CoordinatorController } from "./coordinator.controller.js";
 import {
+  addGroupMemberBodySchema,
+  allocateIndividualBodySchema,
+  createGroupBodySchema,
+  groupIdParamsSchema,
+  groupMemberParamsSchema,
+  listGroupsQuerySchema,
+  projectIdParamsSchema,
+  removeGroupMemberBodySchema,
+  transferGroupMemberBodySchema,
+  updateGroupSubmitterBodySchema,
+} from "./schemas/allocation-groups.schemas.js";
+import {
   bulkImportCohortStudentsQuerySchema,
   cohortStudentIdParamsSchema,
   listCohortStudentsQuerySchema,
@@ -37,9 +49,13 @@ import {
  *
  * Step 1 (F-19) registers the cohort routes; Step 2 adds the bulk cohort
  * CSV import under the same prefix (confidential classification already
- * covers it); allocation/groups (Step 3) and supervisor
- * assignment/reassignment (Steps 5–6) add theirs here. Unknown paths keep
- * the existing 404 behaviour.
+ * covers it); Step 3 adds allocation/groups/submitter/membership routes
+ * plus the per-project group roster on the projects router
+ * (`GET /projects/{project_id}/group`, FR-076, classified confidential);
+ * supervisor assignment/reassignment (Steps 5–6) add theirs here.
+ * Membership-adjustment endpoints are documented REST deviations
+ * (FR-077/OD-01 specifies no endpoint). Unknown paths keep the existing
+ * 404 behaviour.
  */
 export function createCoordinatorRouter(
   controller: CoordinatorController,
@@ -75,10 +91,64 @@ export function createCoordinatorRouter(
     controller.removeStudent,
   );
 
+  router.post(
+    "/allocations/individual",
+    createBodyValidator(allocateIndividualBodySchema),
+    controller.allocateIndividual,
+  );
+  router.get(
+    "/groups",
+    createQueryValidator(listGroupsQuerySchema),
+    controller.listGroups,
+  );
+  router.post(
+    "/groups",
+    createBodyValidator(createGroupBodySchema),
+    controller.createGroup,
+  );
+  router.get(
+    "/groups/:group_id",
+    createParamsValidator(groupIdParamsSchema),
+    controller.getGroup,
+  );
+  router.put(
+    "/groups/:group_id/submitter",
+    createParamsValidator(groupIdParamsSchema),
+    createBodyValidator(updateGroupSubmitterBodySchema),
+    controller.updateGroupSubmitter,
+  );
+  router.post(
+    "/groups/:group_id/members",
+    createParamsValidator(groupIdParamsSchema),
+    createBodyValidator(addGroupMemberBodySchema),
+    controller.addGroupMember,
+  );
+  router.post(
+    "/groups/:group_id/members/:registration_id/remove",
+    createParamsValidator(groupMemberParamsSchema),
+    createBodyValidator(removeGroupMemberBodySchema),
+    controller.removeGroupMember,
+  );
+  router.post(
+    "/groups/:group_id/members/:registration_id/transfer",
+    createParamsValidator(groupMemberParamsSchema),
+    createBodyValidator(transferGroupMemberBodySchema),
+    controller.transferGroupMember,
+  );
+
   return router;
 }
 
-export function createProjectsRouter(): Router {
+export function createProjectsRouter(
+  controller: CoordinatorController,
+): Router {
   const router: Router = Router();
+
+  router.get(
+    "/:project_id/group",
+    createParamsValidator(projectIdParamsSchema),
+    controller.getProjectGroup,
+  );
+
   return router;
 }

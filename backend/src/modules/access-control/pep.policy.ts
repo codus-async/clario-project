@@ -170,6 +170,11 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
 
     // Confidential academic records inside the project tree (BR-25).
     {
+      prefix: "/api/v1/projects/{id}/group",
+      classification: "confidential",
+      basis: "group roster incl. member identity (F-22, FR-076, SEC-11)",
+    },
+    {
       prefix: "/api/v1/projects/{id}/topic-proposals",
       classification: "confidential",
       basis: "topic proposals incl. decision/alternative-response (SEC-14)",
