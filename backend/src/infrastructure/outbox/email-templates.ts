@@ -5,6 +5,7 @@ import type { EmailMessage } from "./email-sender.js";
 import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
+  INSTITUTIONAL_USER_INVITATION_EVENT,
   PLATFORM_ADMIN_INVITATION_EVENT,
   SUBSCRIPTION_STATUS_CHANGED_EVENT,
 } from "./outbox-events.js";
@@ -14,8 +15,9 @@ import {
  *
  * Only the event types producers actually emit are registered here — today
  * that is the F-64 password-reset request, the F-01 institution onboarding
- * invitation, the F-05 platform-admin invitation and the F-03/F-04
- * subscription status notification. An unregistered event type is a
+ * invitation, the F-05 platform-admin invitation, the F-13 institutional
+ * user invitation and the F-03/F-04 subscription status notification. An
+ * unregistered event type is a
  * hard error: the relay leaves the row unprocessed (and logs it) rather than
  * guessing at a template or silently dropping the notification. The F-72–
  * F-75 catalogue, tenant branding and HTML bodies land with those features.
@@ -76,6 +78,17 @@ const platformAdminInvitationPayloadSchema = z.object({
   invitation_kind: z.enum(["BOOTSTRAP", "INVITE"]),
 });
 
+/** F-13 institutional user invitation payload (institution-user.service.ts). */
+const institutionalUserInvitationPayloadSchema = z.object({
+  institution_id: z.uuid(),
+  institution_name: z.string().min(1),
+  email: z.email(),
+  full_name: z.string().min(1),
+  token_encrypted: z.string().min(1),
+  expires_at_utc: z.iso.datetime(),
+  mfa_required: z.boolean(),
+});
+
 /** F-03/F-04 subscription status notification (subscription.service.ts). */
 const subscriptionStatusChangedPayloadSchema = z.object({
   institution_id: z.uuid(),
@@ -112,6 +125,8 @@ export class EmailTemplateRenderer {
         return this.renderOnboardingInvitation(event);
       case PLATFORM_ADMIN_INVITATION_EVENT:
         return this.renderPlatformAdminInvitation(event);
+      case INSTITUTIONAL_USER_INVITATION_EVENT:
+        return this.renderInstitutionalUserInvitation(event);
       case SUBSCRIPTION_STATUS_CHANGED_EVENT:
         return this.renderSubscriptionStatusChanged(event);
       default:
@@ -240,6 +255,57 @@ export class EmailTemplateRenderer {
         "",
         "If you were not expecting this invitation, you can ignore this email.",
       ].join("\n"),
+      idempotencyKey: event.id,
+      eventType: event.eventType,
+    };
+  }
+
+  private renderInstitutionalUserInvitation(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const parsed = institutionalUserInvitationPayloadSchema.safeParse(
+      event.payload,
+    );
+    if (!parsed.success) {
+      throw new OutboxPayloadValidationError(
+        event.eventType,
+        parsed.error.issues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; "),
+      );
+    }
+    const payload = parsed.data;
+
+    // Same AAD binding as the other invitation producers: user + event type.
+    const token = this.cipher.decrypt(
+      payload.token_encrypted,
+      `${event.aggregateId}|${event.eventType}`,
+    );
+    const activateUrl = `${this.appBaseUrl}/activate?token=${encodeURIComponent(token)}`;
+    const expiresAt = new Date(payload.expires_at_utc).toUTCString();
+    const lines = [
+      `Hello ${payload.full_name},`,
+      "",
+      `You have been invited to join ${payload.institution_name} on Clario.`,
+    ];
+    if (payload.mfa_required) {
+      lines.push(
+        "Your role requires multi-factor authentication: after activating",
+        "and signing in, you will be asked to enrol an authenticator",
+        "before the console unlocks.",
+      );
+    }
+    lines.push(
+      `Open this link to activate your account and choose a password (valid until ${expiresAt}):`,
+      activateUrl,
+      "",
+      "If you were not expecting this invitation, you can ignore this email.",
+    );
+
+    return {
+      to: payload.email,
+      subject: `[Clario] Activate your ${payload.institution_name} account`,
+      text: lines.join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
     };

@@ -26,6 +26,14 @@ export const INSTITUTION_ONBOARDING_INVITATION_EVENT =
 export const PLATFORM_ADMIN_INVITATION_EVENT = "PLATFORM_ADMIN_INVITATION";
 
 /**
+ * Onboarding invitation for an institutional user created by an Institutional
+ * Admin (F-13, FR-040) — also the resend path via recovery-assist — carrying
+ * the encrypted single-use activation token.
+ */
+export const INSTITUTIONAL_USER_INVITATION_EVENT =
+  "INSTITUTIONAL_USER_INVITATION";
+
+/**
  * Subscription lifecycle notification (F-03/F-04): assignment, plan
  * selection, manual transitions and time-driven grace/expiry transitions
  * notify the institution's billing email. Carries no credential.

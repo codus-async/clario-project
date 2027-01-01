@@ -149,6 +149,11 @@ beforeAll(async () => {
       prisma: db,
       runInTenantTransaction,
       auditWriter: { appendAuditRecord },
+      // F-13 dependencies, unused by the F-09–F-12 service.
+      payloadCipher: { encrypt: () => "unused" },
+      sessionStore: { delete: async () => undefined },
+      loginProtection: { recordSuccess: async () => undefined },
+      passwordResetTokenTtlMinutes: 60,
     },
   });
 }, 300_000);

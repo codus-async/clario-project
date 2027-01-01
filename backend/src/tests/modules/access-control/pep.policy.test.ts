@@ -773,6 +773,11 @@ describe("evaluateConfidentiality (gate 4b)", () => {
       "/api/v1/institution/programmes/123",
       "/api/v1/institution/academic-sessions",
       "/api/v1/institution/academic-sessions/123/status",
+      // F-13 institutional user routes (Module B).
+      "/api/v1/institution/users",
+      "/api/v1/institution/users/123",
+      "/api/v1/institution/users/123/deactivate",
+      "/api/v1/institution/users/123/recovery-assist",
     ]) {
       expect(classifyRouteConfidentiality(path, OPTIONS)).toBe(
         "non_confidential",
