@@ -13,8 +13,12 @@ import {
   DocumentService,
   type WorkspaceDependencies,
 } from "./document.service.js";
+import { SubmissionService } from "./submission.service.js";
 import { createWorkspaceController } from "./workspace.controller.js";
-import { createDocumentsRouter } from "./workspace.routes.js";
+import {
+  createDocumentsRouter,
+  createProjectSubmissionsRouter,
+} from "./workspace.routes.js";
 
 /**
  * Composition root for the Slice 5 workspace module. Storage driver
@@ -76,6 +80,16 @@ export const documentService = new DocumentService({
   dependencies: workspaceDependencies,
 });
 
-const workspaceController = createWorkspaceController({ documentService });
+export const submissionService = new SubmissionService({
+  dependencies: workspaceDependencies,
+  documentService,
+});
+
+const workspaceController = createWorkspaceController({
+  documentService,
+  submissionService,
+});
 
 export const documentsRouter = createDocumentsRouter(workspaceController);
+export const projectSubmissionsRouter =
+  createProjectSubmissionsRouter(workspaceController);
