@@ -118,7 +118,7 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
     {
       prefix: "/api/v1/institution/users",
       classification: "non_confidential",
-      basis: "institutional user administration (F-13, FR-038–FR-044)",
+      basis: "institutional user and role administration (F-13/F-14, FR-038–FR-048)",
     },
     {
       prefix: "/api/v1/billing",

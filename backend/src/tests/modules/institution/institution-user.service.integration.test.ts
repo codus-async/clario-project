@@ -33,6 +33,7 @@ import {
   createInstitutionUserBodySchema,
   listInstitutionUsersQuerySchema,
   recoveryAssistBodySchema,
+  replaceInstitutionUserRolesBodySchema,
   updateInstitutionUserBodySchema,
 } from "../../../modules/institution/schemas/institution-users.schemas.js";
 
@@ -1387,5 +1388,456 @@ describe("bulk CSV import (FR-038, FR-039, AC-F13-01/03)", () => {
         ),
       }),
     ).rejects.toMatchObject({ code: "OUT_OF_ASSIGNMENT_SCOPE" });
+  });
+});
+
+describe("role replacement (F-14, FR-045–FR-048, AC-F14-01…03)", () => {
+  async function seedTarget(
+    scope: TenantScope,
+    roles: RoleCode[],
+    status: "ACTIVE" | "INVITED" | "DEACTIVATED" = "ACTIVE",
+  ): Promise<string> {
+    const created = await service.createUser({
+      ...scope,
+      body: createBody({ initial_roles: roles }),
+    });
+    if (status !== "INVITED") {
+      await sql.query(
+        `UPDATE users SET account_status = $2 WHERE id = $1`,
+        [created.id, status],
+      );
+    }
+    return created.id;
+  }
+
+  async function seedSession(
+    scope: TenantScope,
+    userId: string,
+    activeRole: RoleCode,
+  ): Promise<string> {
+    const row = await sql.query<{ id: string }>(
+      `INSERT INTO user_sessions
+         (user_id, institution_id, active_role, mfa_verified, expires_at)
+       VALUES ($1, $2, $3, TRUE, NOW() + INTERVAL '1 hour')
+       RETURNING id`,
+      [userId, scope.institutionId, activeRole],
+    );
+    return firstRow(row.rows).id;
+  }
+
+  async function assignmentsFor(userId: string) {
+    const rows = await sql.query<{
+      id: string;
+      role_code: string;
+      status: string;
+      assigned_by_user_id: string;
+      revoked_at: Date | null;
+    }>(
+      `SELECT id, role_code, status, assigned_by_user_id, revoked_at
+         FROM user_role_assignments WHERE user_id = $1
+        ORDER BY role_code ASC`,
+      [userId],
+    );
+    return rows.rows;
+  }
+
+  function rolesBody(roles: RoleCode[]) {
+    return replaceInstitutionUserRolesBodySchema.parse({ roles });
+  }
+
+  it("grants staff multi-role, revokes with session invalidation, and re-assign reactivates the same row (AC-F14-01, FR-227)", async () => {
+    const scope = await seedTenant("ROL1");
+    const targetId = await seedTarget(scope, [RoleCode.PROJECT_SUPERVISOR]);
+    const sessionId = await seedSession(
+      scope,
+      targetId,
+      RoleCode.PROJECT_SUPERVISOR,
+    );
+    const supervisorRowId = firstRow(await assignmentsFor(targetId)).id;
+
+    // Pure addition of a non-mandatory role: no session revocation.
+    const granted = await service.updateUserRoles({
+      ...scope,
+      userId: targetId,
+      body: rolesBody([
+        RoleCode.PROJECT_SUPERVISOR,
+        RoleCode.PROJECT_EXAMINER,
+      ]),
+    });
+    expect(granted.roles).toEqual([
+      RoleCode.PROJECT_SUPERVISOR,
+      RoleCode.PROJECT_EXAMINER,
+    ]);
+    expect(deletedSessionIds).not.toContain(sessionId);
+
+    // Removal revokes the live session (DB + runtime) immediately.
+    const revoked = await service.updateUserRoles({
+      ...scope,
+      userId: targetId,
+      body: rolesBody([RoleCode.PROJECT_EXAMINER]),
+    });
+    expect(revoked.roles).toEqual([RoleCode.PROJECT_EXAMINER]);
+    const session = firstRow(
+      (
+        await sql.query<{ is_revoked: boolean; revoked_reason: string }>(
+          `SELECT is_revoked, revoked_reason FROM user_sessions WHERE id = $1`,
+          [sessionId],
+        )
+      ).rows,
+    );
+    expect(session).toEqual({
+      is_revoked: true,
+      revoked_reason: "ROLE_REVOKED",
+    });
+    expect(deletedSessionIds).toContain(sessionId);
+    const archived = (await assignmentsFor(targetId)).find(
+      (row) => row.role_code === RoleCode.PROJECT_SUPERVISOR,
+    );
+    expect(archived).toMatchObject({
+      id: supervisorRowId,
+      status: "ARCHIVED",
+    });
+    expect(archived?.revoked_at).not.toBeNull();
+
+    // Re-assignment reactivates the same row instead of inserting a second.
+    await service.updateUserRoles({
+      ...scope,
+      userId: targetId,
+      body: rolesBody([
+        RoleCode.PROJECT_SUPERVISOR,
+        RoleCode.PROJECT_EXAMINER,
+      ]),
+    });
+    const rows = await assignmentsFor(targetId);
+    expect(rows).toHaveLength(2);
+    expect(
+      rows.find((row) => row.role_code === RoleCode.PROJECT_SUPERVISOR),
+    ).toMatchObject({
+      id: supervisorRowId,
+      status: "ACTIVE",
+      assigned_by_user_id: scope.actor.userId,
+      revoked_at: null,
+    });
+
+    // Audit carries the before/after diff (AC-F82-01).
+    expect(await auditCodesFor(targetId)).toEqual([
+      "INSTITUTIONAL_USER_CREATED",
+      "INSTITUTIONAL_USER_ROLES_UPDATED",
+      "INSTITUTIONAL_USER_ROLES_UPDATED",
+      "INSTITUTIONAL_USER_ROLES_UPDATED",
+    ]);
+    const audit = firstRow(
+      (
+        await sql.query<{
+          previous_state_jsonb: Record<string, unknown>;
+          resulting_state_jsonb: Record<string, unknown>;
+        }>(
+          `SELECT previous_state_jsonb, resulting_state_jsonb FROM audit_logs
+            WHERE target_entity_id = $1
+              AND action_code = 'INSTITUTIONAL_USER_ROLES_UPDATED'
+            ORDER BY sequence_num ASC LIMIT 1 OFFSET 1`,
+          [targetId],
+        )
+      ).rows,
+    );
+    expect(audit.previous_state_jsonb).toMatchObject({
+      roles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_EXAMINER],
+    });
+    expect(audit.resulting_state_jsonb).toMatchObject({
+      roles: [RoleCode.PROJECT_EXAMINER],
+      removed_roles: [RoleCode.PROJECT_SUPERVISOR],
+      revoked_session_count: 1,
+    });
+  });
+
+  it("enforces STUDENT exclusivity in both directions; conversion replaces the set (AC-F14-02)", async () => {
+    const scope = await seedTenant("ROL2");
+    const studentId = await seedTarget(scope, [RoleCode.STUDENT]);
+
+    // Mixed sets are rejected at the boundary, whichever side came first.
+    expect(() =>
+      rolesBody([RoleCode.STUDENT, RoleCode.PROJECT_EXAMINER]),
+    ).toThrow();
+    expect(() =>
+      rolesBody([RoleCode.PROJECT_COORDINATOR, RoleCode.STUDENT]),
+    ).toThrow();
+
+    // Student → staff and staff → student are replacements, not mixes.
+    const asExaminer = await service.updateUserRoles({
+      ...scope,
+      userId: studentId,
+      body: rolesBody([RoleCode.PROJECT_EXAMINER]),
+    });
+    expect(asExaminer.roles).toEqual([RoleCode.PROJECT_EXAMINER]);
+    const backToStudent = await service.updateUserRoles({
+      ...scope,
+      userId: studentId,
+      body: rolesBody([RoleCode.STUDENT]),
+    });
+    expect(backToStudent.roles).toEqual([RoleCode.STUDENT]);
+  });
+
+  it("sets mfa_required on Coordinator grant, revokes sessions, and keeps the flag sticky (AC-F14-03)", async () => {
+    const scope = await seedTenant("ROL3");
+    const targetId = await seedTarget(scope, [RoleCode.PROJECT_SUPERVISOR]);
+    await sql.query(`UPDATE users SET mfa_required = FALSE WHERE id = $1`, [
+      targetId,
+    ]);
+    const sessionId = await seedSession(
+      scope,
+      targetId,
+      RoleCode.PROJECT_SUPERVISOR,
+    );
+
+    const granted = await service.updateUserRoles({
+      ...scope,
+      userId: targetId,
+      body: rolesBody([
+        RoleCode.PROJECT_SUPERVISOR,
+        RoleCode.PROJECT_COORDINATOR,
+      ]),
+    });
+    expect(granted.mfa_required).toBe(true);
+    expect(deletedSessionIds).toContain(sessionId);
+
+    const revoked = await service.updateUserRoles({
+      ...scope,
+      userId: targetId,
+      body: rolesBody([RoleCode.PROJECT_SUPERVISOR]),
+    });
+    expect(revoked.mfa_required).toBe(true);
+    const row = firstRow(
+      (
+        await sql.query<{ mfa_required: boolean }>(
+          `SELECT mfa_required FROM users WHERE id = $1`,
+          [targetId],
+        )
+      ).rows,
+    );
+    expect(row.mfa_required).toBe(true);
+  });
+
+  it("blocks self-demotion and last-active-IA demotion, race-safely", async () => {
+    const scope = await seedTenant("ROL4");
+
+    // Self-removal of IA is blocked even before the last-IA check.
+    await expect(
+      service.updateUserRoles({
+        ...scope,
+        userId: scope.actor.userId,
+        body: rolesBody([RoleCode.PROJECT_SUPERVISOR]),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    // Two active IAs demoting each other concurrently: exactly one wins,
+    // and one active IA remains.
+    const secondIaId = await seedTarget(scope, [
+      RoleCode.INSTITUTIONAL_ADMIN,
+    ]);
+    const secondScope: TenantScope = {
+      ...scope,
+      actor: { ...scope.actor, userId: secondIaId },
+    };
+    const results = await Promise.allSettled([
+      service.updateUserRoles({
+        ...scope,
+        userId: secondIaId,
+        body: rolesBody([RoleCode.PROJECT_SUPERVISOR]),
+      }),
+      service.updateUserRoles({
+        ...secondScope,
+        userId: scope.actor.userId,
+        body: rolesBody([RoleCode.PROJECT_SUPERVISOR]),
+      }),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((r) => r.status === "rejected");
+    expect(
+      (rejected as PromiseRejectedResult).reason,
+    ).toMatchObject({
+      code: expect.stringMatching(
+        /VALIDATION_ERROR|OUT_OF_ASSIGNMENT_SCOPE/,
+      ),
+    });
+    const activeIas = await sql.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+         FROM user_role_assignments a
+         JOIN users u ON u.id = a.user_id
+        WHERE a.institution_id = $1
+          AND a.role_code = 'INSTITUTIONAL_ADMIN'
+          AND a.status = 'ACTIVE'
+          AND u.account_status = 'ACTIVE'`,
+      [scope.institutionId],
+    );
+    expect(firstRow(activeIas.rows).count).toBe("1");
+  });
+
+  it("blocks Coordinator removal while an active appointment exists", async () => {
+    const scope = await seedTenant("ROL5");
+    const departmentId = await seedDepartment(scope, "CSC5");
+    const targetId = await seedTarget(scope, [
+      RoleCode.PROJECT_COORDINATOR,
+      RoleCode.PROJECT_SUPERVISOR,
+    ]);
+    const faculty = firstRow(
+      (
+        await sql.query<{ faculty_id: string }>(
+          `SELECT faculty_id FROM departments WHERE id = $1`,
+          [departmentId],
+        )
+      ).rows,
+    );
+    const programme = await sql.query<{ id: string }>(
+      `INSERT INTO programmes
+         (institution_id, faculty_id, department_id, name, code)
+       VALUES ($1, $2, $3, 'B.Sc. Computer Science', 'CSC')
+       RETURNING id`,
+      [scope.institutionId, faculty.faculty_id, departmentId],
+    );
+    const session = await sql.query<{ id: string }>(
+      `INSERT INTO academic_sessions
+         (institution_id, session_label, start_date, end_date, status)
+       VALUES ($1, '2026/2027', '2026-09-01', '2027-06-30', 'ACTIVE')
+       RETURNING id`,
+      [scope.institutionId],
+    );
+    const appointment = await sql.query<{ id: string }>(
+      `INSERT INTO coordinator_appointments
+         (institution_id, user_id, programme_id, academic_session_id,
+          appointed_by_user_id)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id`,
+      [
+        scope.institutionId,
+        targetId,
+        firstRow(programme.rows).id,
+        firstRow(session.rows).id,
+        scope.actor.userId,
+      ],
+    );
+
+    await expect(
+      service.updateUserRoles({
+        ...scope,
+        userId: targetId,
+        body: rolesBody([RoleCode.PROJECT_SUPERVISOR]),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    await sql.query(
+      `UPDATE coordinator_appointments
+          SET status = 'ARCHIVED', revoked_at = NOW() WHERE id = $1`,
+      [firstRow(appointment.rows).id],
+    );
+    const updated = await service.updateUserRoles({
+      ...scope,
+      userId: targetId,
+      body: rolesBody([RoleCode.PROJECT_SUPERVISOR]),
+    });
+    expect(updated.roles).toEqual([RoleCode.PROJECT_SUPERVISOR]);
+  });
+
+  it("blocks Supervisor removal while the record is not INACTIVE", async () => {
+    const scope = await seedTenant("ROL6");
+    const departmentId = await seedDepartment(scope, "CSC6");
+    const targetId = await seedTarget(scope, [
+      RoleCode.PROJECT_SUPERVISOR,
+      RoleCode.PROJECT_EXAMINER,
+    ]);
+    await sql.query(
+      `INSERT INTO supervisor_records
+         (institution_id, user_id, primary_department_id, academic_title,
+          eligibility_status)
+       VALUES ($1, $2, $3, 'Dr.', 'AVAILABLE')`,
+      [scope.institutionId, targetId, departmentId],
+    );
+
+    await expect(
+      service.updateUserRoles({
+        ...scope,
+        userId: targetId,
+        body: rolesBody([RoleCode.PROJECT_EXAMINER]),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    await sql.query(
+      `UPDATE supervisor_records SET eligibility_status = 'INACTIVE'
+        WHERE user_id = $1`,
+      [targetId],
+    );
+    const updated = await service.updateUserRoles({
+      ...scope,
+      userId: targetId,
+      body: rolesBody([RoleCode.PROJECT_EXAMINER]),
+    });
+    expect(updated.roles).toEqual([RoleCode.PROJECT_EXAMINER]);
+  });
+
+  it("allows INVITED re-role, rejects DEACTIVATED and cross-tenant targets, and treats an unchanged set as a no-op", async () => {
+    const scope = await seedTenant("ROL7");
+    const other = await seedTenant("ROL7B");
+
+    const invitedId = await seedTarget(
+      scope,
+      [RoleCode.STUDENT],
+      "INVITED",
+    );
+    const reRoled = await service.updateUserRoles({
+      ...scope,
+      userId: invitedId,
+      body: rolesBody([RoleCode.PROJECT_EXAMINER]),
+    });
+    expect(reRoled).toMatchObject({
+      account_status: UserAccountStatus.INVITED,
+      roles: [RoleCode.PROJECT_EXAMINER],
+    });
+
+    const deactivatedId = await seedTarget(
+      scope,
+      [RoleCode.PROJECT_SUPERVISOR],
+      "DEACTIVATED",
+    );
+    await expect(
+      service.updateUserRoles({
+        ...scope,
+        userId: deactivatedId,
+        body: rolesBody([RoleCode.PROJECT_EXAMINER]),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    // Cross-tenant target reads as 404, and a non-IA actor is denied even
+    // inside the service (defense in depth behind the controller gate).
+    await expect(
+      service.updateUserRoles({
+        ...other,
+        userId: invitedId,
+        body: rolesBody([RoleCode.STUDENT]),
+      }),
+    ).rejects.toMatchObject({ code: "RESOURCE_NOT_FOUND" });
+    await expect(
+      service.updateUserRoles({
+        ...scope,
+        actor: { ...scope.actor, userId: invitedId },
+        userId: invitedId,
+        body: rolesBody([RoleCode.STUDENT]),
+      }),
+    ).rejects.toMatchObject({ code: "OUT_OF_ASSIGNMENT_SCOPE" });
+
+    // Unchanged set: no audit record, no session revocation.
+    const activeId = await seedTarget(scope, [RoleCode.PROJECT_SUPERVISOR]);
+    const sessionId = await seedSession(
+      scope,
+      activeId,
+      RoleCode.PROJECT_SUPERVISOR,
+    );
+    const auditsBefore = (await auditCodesFor(activeId)).length;
+    const unchanged = await service.updateUserRoles({
+      ...scope,
+      userId: activeId,
+      body: rolesBody([RoleCode.PROJECT_SUPERVISOR]),
+    });
+    expect(unchanged.roles).toEqual([RoleCode.PROJECT_SUPERVISOR]);
+    expect((await auditCodesFor(activeId)).length).toBe(auditsBefore);
+    expect(deletedSessionIds).not.toContain(sessionId);
   });
 });

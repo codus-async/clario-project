@@ -70,21 +70,29 @@ const institutionalIdNumberSchema = z
   );
 
 /**
- * Initial role assignment at creation (FR-038): one or more institutional
+ * A complete institutional role set (FR-045): one or more institutional
  * roles, never PLATFORM_ADMIN, STUDENT never mixed with staff/admin roles
- * (FR-046). Later role changes are F-14's endpoint, not this one.
+ * (FR-046), no duplicates, never empty (a roleless account cannot sign in;
+ * removing all access is deactivation). Used for initial roles at creation
+ * (FR-038) and the F-14 full-replacement update.
  */
-const initialRolesSchema = z
-  .array(institutionalRoleCodeSchema)
-  .min(1, "initial_roles must contain at least one role.")
-  .max(5, "initial_roles must contain at most five roles.")
-  .refine((roles) => new Set(roles).size === roles.length, {
-    message: "initial_roles must not contain duplicates.",
-  })
-  .refine((roles) => !(roles.includes(RoleCode.STUDENT) && roles.length > 1), {
-    message:
-      "initial_roles cannot combine STUDENT with staff/admin roles (FR-046).",
-  });
+function roleSetSchema(field: string) {
+  return z
+    .array(institutionalRoleCodeSchema)
+    .min(1, `${field} must contain at least one role.`)
+    .max(5, `${field} must contain at most five roles.`)
+    .refine((roles) => new Set(roles).size === roles.length, {
+      message: `${field} must not contain duplicates.`,
+    })
+    .refine(
+      (roles) => !(roles.includes(RoleCode.STUDENT) && roles.length > 1),
+      {
+        message: `${field} cannot combine STUDENT with staff/admin roles (FR-046).`,
+      },
+    );
+}
+
+const initialRolesSchema = roleSetSchema("initial_roles");
 
 const guardianConsentStatusSchema = z.enum(GuardianConsentStatus);
 
@@ -132,6 +140,20 @@ export const createInstitutionUserBodySchema = z.strictObject({
 });
 export type CreateInstitutionUserBody = z.infer<
   typeof createInstitutionUserBodySchema
+>;
+
+/**
+ * `PUT /institution/users/{user_id}/roles` (FR-045–FR-048): full replacement
+ * of the user's institutional role set. `roles` is the complete desired
+ * set — assign/revoke are the diff against the current set, so repeating
+ * the same request is a no-op. Guards (self/last-IA, coordinator
+ * appointments, supervisor record, account status) stay in the service.
+ */
+export const replaceInstitutionUserRolesBodySchema = z.strictObject({
+  roles: roleSetSchema("roles"),
+});
+export type ReplaceInstitutionUserRolesBody = z.infer<
+  typeof replaceInstitutionUserRolesBodySchema
 >;
 
 /**

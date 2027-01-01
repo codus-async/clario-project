@@ -11,6 +11,7 @@ import {
   institutionUserIdParamsSchema,
   listInstitutionUsersQuerySchema,
   recoveryAssistBodySchema,
+  replaceInstitutionUserRolesBodySchema,
   updateInstitutionUserBodySchema,
 } from "../../../modules/institution/schemas/institution-users.schemas.js";
 
@@ -156,5 +157,39 @@ describe("F-13 update / deactivate / recovery schemas (FR-041–FR-044)", () => 
     expect(
       institutionUserIdParamsSchema.safeParse({ user_id: "usr_1" }).success,
     ).toBe(false);
+  });
+});
+
+describe("F-14 replace roles schema (FR-045, FR-046)", () => {
+  it("accepts staff multi-role and single-role sets", () => {
+    expect(
+      replaceInstitutionUserRolesBodySchema.parse({
+        roles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_EXAMINER],
+      }),
+    ).toEqual({
+      roles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_EXAMINER],
+    });
+    expect(
+      replaceInstitutionUserRolesBodySchema.parse({
+        roles: [RoleCode.STUDENT],
+      }),
+    ).toEqual({ roles: [RoleCode.STUDENT] });
+  });
+
+  it("rejects empty, duplicate, PLATFORM_ADMIN, STUDENT-mixed and smuggled fields", () => {
+    for (const body of [
+      { roles: [] },
+      { roles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_SUPERVISOR] },
+      { roles: [RoleCode.PLATFORM_ADMIN] },
+      { roles: [RoleCode.STUDENT, RoleCode.PROJECT_EXAMINER] },
+      { roles: [RoleCode.STUDENT, RoleCode.PROJECT_COORDINATOR] },
+      { roles: ["SUPERUSER"] },
+      { roles: [RoleCode.STUDENT], institution_id: UUID },
+      {},
+    ]) {
+      expect(replaceInstitutionUserRolesBodySchema.safeParse(body).success).toBe(
+        false,
+      );
+    }
   });
 });

@@ -33,11 +33,12 @@ import {
   institutionUserIdParamsSchema,
   listInstitutionUsersQuerySchema,
   recoveryAssistBodySchema,
+  replaceInstitutionUserRolesBodySchema,
   updateInstitutionUserBodySchema,
 } from "./schemas/institution-users.schemas.js";
 
 /**
- * F-09–F-13 institution routes (REST §4.1 Module B), mounted at
+ * F-09–F-14 institution routes (REST §4.1 Module B), mounted at
  * `/api/v1/institution` after the F-66 PEP (session, verified MFA, tenant,
  * subscription and confidentiality gates; each prefix is explicitly
  * classified non-confidential). The controller additionally requires the
@@ -146,6 +147,12 @@ export function createInstitutionRouter(
     createParamsValidator(institutionUserIdParamsSchema),
     createBodyValidator(updateInstitutionUserBodySchema),
     controller.updateUser,
+  );
+  router.put(
+    "/users/:user_id/roles",
+    createParamsValidator(institutionUserIdParamsSchema),
+    createBodyValidator(replaceInstitutionUserRolesBodySchema),
+    controller.updateUserRoles,
   );
   router.post(
     "/users/:user_id/deactivate",

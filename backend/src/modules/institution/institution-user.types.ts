@@ -10,6 +10,7 @@ import type {
   CreateInstitutionUserBody,
   ListInstitutionUsersQuery,
   RecoveryAssistBody,
+  ReplaceInstitutionUserRolesBody,
   UpdateInstitutionUserBody,
 } from "./schemas/institution-users.schemas.js";
 
@@ -43,6 +44,12 @@ export interface UpdateInstitutionUserCommand extends TenantMutation {
   body: UpdateInstitutionUserBody;
 }
 export type UpdateInstitutionUserResult = InstitutionUserWire;
+
+export interface ReplaceInstitutionUserRolesCommand extends TenantMutation {
+  userId: string;
+  body: ReplaceInstitutionUserRolesBody;
+}
+export type ReplaceInstitutionUserRolesResult = InstitutionUserWire;
 
 export interface DeactivateInstitutionUserCommand extends TenantMutation {
   userId: string;
