@@ -13,6 +13,7 @@ import {
 } from "../../../infrastructure/outbox/email-templates.js";
 import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+  COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
   INSTITUTIONAL_USER_INVITATION_EVENT,
   PLATFORM_ADMIN_INVITATION_EVENT,
@@ -294,6 +295,40 @@ describe("EmailTemplateRenderer (F-71)", () => {
     expect(message.subject).toContain("GRACE_PERIOD");
     expect(message.text).toContain("Grace period ends");
     expect(message.eventType).toBe(SUBSCRIPTION_STATUS_CHANGED_EVENT);
+  });
+
+  it("renders the F-15 coordinator appointment notification (FR-051)", () => {
+    const renderer = new EmailTemplateRenderer({
+      cipher: new PayloadCipher(KEY),
+      appBaseUrl: "https://clario.example.edu/",
+    });
+
+    const message = renderer.render({
+      id: EVENT_ID,
+      institutionId: "11111111-1111-4111-8111-111111111111",
+      eventType: COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT,
+      aggregateType: "coordinator_appointment",
+      aggregateId: USER_ID,
+      payload: {
+        institution_id: "11111111-1111-4111-8111-111111111111",
+        institution_name: "Example University",
+        email: "adewale@example.edu",
+        full_name: "Dr. Adewale",
+        programme_name: "B.Sc. Computer Science",
+        programme_code: "CSC",
+        academic_session_label: "2026/2027",
+      },
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+    });
+
+    expect(message.to).toBe("adewale@example.edu");
+    expect(message.subject).toContain("CSC");
+    expect(message.subject).toContain("2026/2027");
+    expect(message.text).toContain("B.Sc. Computer Science");
+    expect(message.text).toContain("multi-factor authentication");
+    expect(message.eventType).toBe(
+      COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT,
+    );
   });
 
   it("refuses unregistered event types instead of guessing a template", () => {

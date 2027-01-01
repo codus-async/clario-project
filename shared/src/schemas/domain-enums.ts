@@ -10,6 +10,7 @@ import {
   ResultApprovalStatus,
   RoleCode,
   SubscriptionStatus,
+  SupervisorEligibilityStatus,
   TenantStatus,
   TopicProposalStatus,
   UserAccountStatus,
@@ -55,3 +56,7 @@ export const resultApprovalStatusSchema = z.enum(ResultApprovalStatus);
 export const academicEntityStatusSchema = z.enum(AcademicEntityStatus);
 
 export const academicSessionStatusSchema = z.enum(AcademicSessionStatus);
+
+export const supervisorEligibilityStatusSchema = z.enum(
+  SupervisorEligibilityStatus,
+);

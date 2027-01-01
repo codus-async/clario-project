@@ -781,6 +781,11 @@ describe("evaluateConfidentiality (gate 4b)", () => {
       "/api/v1/institution/users/bulk-import",
       // F-14 role replacement route (Module B).
       "/api/v1/institution/users/123/roles",
+      // F-15/F-16 coordinator appointments + supervisor records (Module B).
+      "/api/v1/institution/coordinator-appointments",
+      "/api/v1/institution/coordinator-appointments/123/revoke",
+      "/api/v1/institution/supervisors",
+      "/api/v1/institution/supervisors/123",
     ]) {
       expect(classifyRouteConfidentiality(path, OPTIONS)).toBe(
         "non_confidential",

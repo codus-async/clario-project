@@ -14,7 +14,7 @@ import type {
 } from "../auth/auth.ports.js";
 
 /**
- * Composition root for the institution module (F-09–F-13). Every read and
+ * Composition root for the institution module (F-09–F-16). Every read and
  * write runs inside `runInTenantTransaction` (SET LOCAL role + GUCs), so
  * forced RLS scopes the hierarchy, role assignments and subscription to the
  * session's tenant (AGENTS.md §3.1); `users`/`user_sessions` are not
