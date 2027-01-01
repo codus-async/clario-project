@@ -1,6 +1,7 @@
 import type { TenantContext } from "../../infrastructure/database/tenant-transaction.js";
 import type { InstitutionActor } from "./institution.types.js";
 import type {
+  BulkImportReportWire,
   InstitutionUserListWire,
   InstitutionUserWire,
   RecoveryAssistWire,
@@ -53,3 +54,10 @@ export interface RecoveryAssistCommand extends TenantMutation {
   body: RecoveryAssistBody;
 }
 export type RecoveryAssistResult = RecoveryAssistWire;
+
+export interface BulkImportInstitutionUsersCommand extends TenantMutation {
+  /** Strict-UTF-8-decoded CSV text; byte/extension checks happen upstream. */
+  csvText: string;
+  dryRun: boolean;
+}
+export type BulkImportInstitutionUsersResult = BulkImportReportWire;

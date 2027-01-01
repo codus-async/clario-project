@@ -6,6 +6,7 @@ import {
   createQueryValidator,
 } from "../../middleware/request-validation.js";
 import type { InstitutionController } from "./institution.controller.js";
+import { bulkImportUploadMiddleware } from "./institution-user-import.upload.js";
 import {
   academicSessionIdParamsSchema,
   changeAcademicSessionStatusBodySchema,
@@ -26,6 +27,7 @@ import {
   updateTimezoneBodySchema,
 } from "./schemas/institution-structure.schemas.js";
 import {
+  bulkImportUsersQuerySchema,
   createInstitutionUserBodySchema,
   deactivateInstitutionUserBodySchema,
   institutionUserIdParamsSchema,
@@ -132,6 +134,12 @@ export function createInstitutionRouter(
     "/users",
     createBodyValidator(createInstitutionUserBodySchema),
     controller.createUser,
+  );
+  router.post(
+    "/users/bulk-import",
+    createQueryValidator(bulkImportUsersQuerySchema),
+    bulkImportUploadMiddleware,
+    controller.bulkImportUsers,
   );
   router.patch(
     "/users/:user_id",

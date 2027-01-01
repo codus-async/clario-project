@@ -109,3 +109,33 @@ export function serializeInstitutionUser(
     updated_at_utc: row.updated_at.toISOString(),
   };
 }
+
+/** One per-row bulk-import validation error (FR-038 preview report). */
+export interface BulkImportRowErrorWire {
+  row: number | null;
+  field: string;
+  code: string;
+  message: string;
+}
+
+/**
+ * `POST /institution/users/bulk-import` wire shape: the dry-run validation
+ * preview and the atomic import result share one report. It never echoes
+ * submitted cell values (formula-injection safe).
+ */
+export interface BulkImportReportWire {
+  dry_run: boolean;
+  valid: boolean;
+  total_rows: number;
+  valid_rows: number;
+  error_rows: number;
+  errors: BulkImportRowErrorWire[];
+  capacity: {
+    counted_users: number;
+    limit: number;
+    requested_users: number;
+  };
+  import_id: UUID | null;
+  created_count: number;
+  created_user_ids: UUID[];
+}

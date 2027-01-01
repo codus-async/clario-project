@@ -115,3 +115,73 @@ export const recoveryAssistResultDtoSchema = z.object({
 export type RecoveryAssistResultDtoInput = z.infer<
   typeof recoveryAssistResultDtoSchema
 >;
+
+/**
+ * F-13 bulk CSV import (FR-038, AC-F13-01/03). The CSV contract: UTF-8,
+ * header row required, columns may appear in any order. Required columns are
+ * `full_name`, `email`, `institutional_id`, `department_code`,
+ * `initial_roles`, `is_under_18`; optional columns are `guardian_name`,
+ * `guardian_email`, `guardian_consent_status`. Affiliation is department-only
+ * (there is no programme column on `users`; programme arrives with Slice 4
+ * cohort registration), so a `programme_code` column is rejected explicitly.
+ * `initial_roles` is a pipe-separated list of role codes (e.g.
+ * `PROJECT_SUPERVISOR|PROJECT_EXAMINER`), consistent with the single-create
+ * list decision. `is_under_18` accepts true/false/yes/no/1/0.
+ */
+export const BULK_USER_IMPORT_MAX_ROWS = 1000;
+/** 2 MiB: ~2 KB per row at the 1,000-row cap, generous for names/emails. */
+export const BULK_USER_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const BULK_USER_IMPORT_REQUIRED_COLUMNS = [
+  "full_name",
+  "email",
+  "institutional_id",
+  "department_code",
+  "initial_roles",
+  "is_under_18",
+] as const;
+export const BULK_USER_IMPORT_OPTIONAL_COLUMNS = [
+  "guardian_name",
+  "guardian_email",
+  "guardian_consent_status",
+] as const;
+
+export const bulkUserImportRowErrorSchema = z.object({
+  /** Physical CSV line number (header is line 1); null for file-level errors. */
+  row: z.number().int().positive().nullable(),
+  field: z.string().min(1),
+  code: z.string().min(1),
+  message: z.string().min(1),
+});
+export type BulkUserImportRowError = z.infer<
+  typeof bulkUserImportRowErrorSchema
+>;
+
+export const bulkUserImportCapacitySchema = z.object({
+  countedUsers: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  requestedUsers: z.number().int().nonnegative(),
+});
+export type BulkUserImportCapacity = z.infer<
+  typeof bulkUserImportCapacitySchema
+>;
+
+/**
+ * Validation preview (dry-run) and atomic import result. The report never
+ * echoes submitted cell values, so it is safe to render or download without
+ * spreadsheet formula-injection risk.
+ */
+export const bulkUserImportReportDtoSchema = z.object({
+  dryRun: z.boolean(),
+  valid: z.boolean(),
+  totalRows: z.number().int().nonnegative(),
+  validRows: z.number().int().nonnegative(),
+  errorRows: z.number().int().nonnegative(),
+  errors: z.array(bulkUserImportRowErrorSchema),
+  capacity: bulkUserImportCapacitySchema,
+  importId: uuidSchema.nullable(),
+  createdCount: z.number().int().nonnegative(),
+  createdUserIds: z.array(uuidSchema),
+});
+export type BulkUserImportReportDtoInput = z.infer<
+  typeof bulkUserImportReportDtoSchema
+>;

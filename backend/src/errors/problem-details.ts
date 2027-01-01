@@ -9,6 +9,8 @@ export interface ProblemDetails {
   timestamp_utc: string;
   institution_timezone: string;
   field_errors?: FieldError[];
+  /** RFC 9457 extension members (e.g. `import_report` for bulk import). */
+  [extension: string]: unknown;
 }
 
 export interface ErrorResponse {
