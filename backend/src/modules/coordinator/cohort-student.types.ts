@@ -1,5 +1,6 @@
 import type { TenantContext } from "../../infrastructure/database/tenant-transaction.js";
 import type {
+  BulkCohortImportReportWire,
   CohortStudentListWire,
   CohortStudentWire,
 } from "./cohort-student.serializer.js";
@@ -45,3 +46,14 @@ export interface RemoveCohortStudentCommand extends CoordinatorCommand {
   registrationId: string;
 }
 export type RemoveCohortStudentResult = CohortStudentWire;
+
+/**
+ * Bulk cohort CSV import (F-19, Step 2): the decoded CSV text plus the
+ * dry-run flag from the query string. Scope is still only the appointment
+ * binding — the file itself can never name a programme/session (BR-03).
+ */
+export interface BulkImportCohortStudentsCommand extends CoordinatorCommand {
+  csvText: string;
+  dryRun: boolean;
+}
+export type BulkImportCohortStudentsResult = BulkCohortImportReportWire;

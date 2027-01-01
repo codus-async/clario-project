@@ -1,3 +1,4 @@
+import { BULK_COHORT_IMPORT_MAX_FILE_BYTES } from "@clario/shared-contracts";
 import { Router } from "express";
 
 import {
@@ -5,8 +6,10 @@ import {
   createParamsValidator,
   createQueryValidator,
 } from "../../middleware/request-validation.js";
+import { createCsvUploadMiddleware } from "../../infrastructure/csv-import/csv-upload.js";
 import type { CoordinatorController } from "./coordinator.controller.js";
 import {
+  bulkImportCohortStudentsQuerySchema,
   cohortStudentIdParamsSchema,
   listCohortStudentsQuerySchema,
   registerCohortStudentBodySchema,
@@ -32,10 +35,11 @@ import {
  *   status or other academic content (the `/projects` prefix is
  *   non-confidential metadata in the PEP, FR-230).
  *
- * Step 1 (F-19) registers the cohort routes; bulk cohort CSV (Step 2),
- * allocation/groups (Step 3) and supervisor assignment/reassignment
- * (Steps 5–6) add theirs here. Unknown paths keep the existing 404
- * behaviour.
+ * Step 1 (F-19) registers the cohort routes; Step 2 adds the bulk cohort
+ * CSV import under the same prefix (confidential classification already
+ * covers it); allocation/groups (Step 3) and supervisor
+ * assignment/reassignment (Steps 5–6) add theirs here. Unknown paths keep
+ * the existing 404 behaviour.
  */
 export function createCoordinatorRouter(
   controller: CoordinatorController,
@@ -51,6 +55,12 @@ export function createCoordinatorRouter(
     "/students",
     createBodyValidator(registerCohortStudentBodySchema),
     controller.registerStudent,
+  );
+  router.post(
+    "/students/bulk-import",
+    createQueryValidator(bulkImportCohortStudentsQuerySchema),
+    createCsvUploadMiddleware(BULK_COHORT_IMPORT_MAX_FILE_BYTES),
+    controller.bulkImportStudents,
   );
   router.patch(
     "/students/:registration_id",

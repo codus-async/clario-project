@@ -60,6 +60,41 @@ export interface CohortStudentListWire {
   limit: number;
 }
 
+/** One per-row bulk cohort-import validation error (preview report). */
+export interface BulkCohortImportRowErrorWire {
+  row: number | null;
+  field: string;
+  code: string;
+  message: string;
+}
+
+/**
+ * `POST /coordinator/students/bulk-import` wire shape (F-19, Step 2): the
+ * dry-run validation preview and the atomic import result share one report,
+ * mirroring the F-13 bulk report plus the existing/new row classification.
+ * `capacity.requested_users` counts only new users the batch would create.
+ * The report never echoes submitted cell values (formula-injection safe).
+ */
+export interface BulkCohortImportReportWire {
+  dry_run: boolean;
+  valid: boolean;
+  total_rows: number;
+  valid_rows: number;
+  error_rows: number;
+  errors: BulkCohortImportRowErrorWire[];
+  capacity: {
+    counted_users: number;
+    limit: number;
+    requested_users: number;
+  };
+  existing_student_rows: number;
+  new_student_rows: number;
+  import_id: string | null;
+  created_count: number;
+  created_registration_ids: string[];
+  created_user_ids: string[];
+}
+
 export interface CohortStudentDerived {
   fullName: string;
   email: string;

@@ -7,10 +7,15 @@ import {
   type BulkUserImportRowError,
   type InstitutionalRoleCode,
 } from "@clario/shared-contracts";
-import { parse } from "csv-parse/sync";
 
-import { AppError } from "../../errors/app-error.js";
-import { ERROR_CODES } from "../../errors/error-codes.js";
+import {
+  CSV_BOOLEAN_CELLS,
+  csvEmptyToNull,
+  csvFileError,
+  csvRowError,
+  decodeCsvRecords,
+  validateCsvHeaders,
+} from "../../infrastructure/csv-import/csv-decode.js";
 import {
   bulkImportUserRowSchema,
   type BulkImportUserRow,
@@ -21,6 +26,9 @@ import {
  * uploaded text into shape-validated rows plus per-row errors, or throws an
  * RFC 9457 `AppError` for file-level failures (empty file, bad headers,
  * malformed CSV, too many rows) where a per-row report is meaningless.
+ * Decoding/header mechanics are shared with the F-19 cohort import
+ * (`infrastructure/csv-import/`); this file owns only the F-13 column
+ * contract.
  *
  * Security posture for the first upload surface: the caller has already
  * enforced the byte cap, `.csv` extension, content-type allowlist and strict
@@ -41,108 +49,10 @@ export interface ParsedBulkImportFile {
   errors: BulkUserImportRowError[];
 }
 
-const REQUIRED_COLUMNS: readonly string[] = BULK_USER_IMPORT_REQUIRED_COLUMNS;
-const OPTIONAL_COLUMNS: readonly string[] = BULK_USER_IMPORT_OPTIONAL_COLUMNS;
-const ALLOWED_COLUMNS = new Set([...REQUIRED_COLUMNS, ...OPTIONAL_COLUMNS]);
-
-function fileError(field: string, message: string): AppError {
-  return new AppError(ERROR_CODES.VALIDATION_ERROR, message, [
-    { field, message },
-  ]);
-}
-
-function rowError(
-  row: number,
-  field: string,
-  code: string,
-  message: string,
-): BulkUserImportRowError {
-  return { row, field, code, message };
-}
-
-interface RawRecord {
-  line: number;
-  cells: string[];
-}
-
-function decodeRecords(csvText: string): RawRecord[] {
-  let parsed: { record: string[]; info: { lines: number; empty_lines: number } }[];
-  try {
-    parsed = parse(csvText, {
-      bom: true,
-      columns: false,
-      info: true,
-      skip_empty_lines: true,
-      relax_column_count: true,
-      record_delimiter: ["\r\n", "\n", "\r"],
-    }) as unknown as typeof parsed;
-  } catch {
-    // Parser messages can quote file content; never surface them.
-    throw fileError(
-      "file",
-      "The uploaded file is not well-formed CSV (check quoting and line endings).",
-    );
-  }
-
-  const records: RawRecord[] = [];
-  let previousLines = 0;
-  let previousEmptyLines = 0;
-  for (const entry of parsed) {
-    const line =
-      previousLines + (entry.info.empty_lines - previousEmptyLines) + 1;
-    records.push({ line, cells: entry.record });
-    previousLines = entry.info.lines;
-    previousEmptyLines = entry.info.empty_lines;
-  }
-  return records;
-}
-
-function validateHeaders(cells: string[]): string[] {
-  const headers = cells.map((cell) => cell.trim().toLowerCase());
-  if (headers.some((header) => header.length === 0)) {
-    throw fileError("file", "The CSV header row contains an empty column name.");
-  }
-  const seen = new Set<string>();
-  for (const header of headers) {
-    if (seen.has(header)) {
-      throw fileError(
-        "file",
-        `The CSV header row contains the column "${header}" more than once.`,
-      );
-    }
-    seen.add(header);
-  }
-  if (seen.has("programme_code") || seen.has("program_code")) {
-    throw fileError(
-      "file",
-      "Programme affiliation is not imported: users are affiliated by department_code only, and programme membership is set by cohort registration. Remove the programme column.",
-    );
-  }
-  const unknown = headers.filter((header) => !ALLOWED_COLUMNS.has(header));
-  if (unknown.length > 0) {
-    throw fileError(
-      "file",
-      `The CSV contains unsupported column(s): ${unknown.join(", ")}. Supported columns: ${[...REQUIRED_COLUMNS, ...OPTIONAL_COLUMNS].join(", ")}.`,
-    );
-  }
-  const missing = REQUIRED_COLUMNS.filter((column) => !seen.has(column));
-  if (missing.length > 0) {
-    throw fileError(
-      "file",
-      `The CSV is missing required column(s): ${missing.join(", ")}.`,
-    );
-  }
-  return headers;
-}
-
-const BOOLEAN_CELLS = new Map<string, boolean>([
-  ["true", true],
-  ["yes", true],
-  ["1", true],
-  ["false", false],
-  ["no", false],
-  ["0", false],
-]);
+const fileError = csvFileError;
+const rowError = csvRowError;
+const BOOLEAN_CELLS = CSV_BOOLEAN_CELLS;
+const emptyToNull = csvEmptyToNull;
 
 function parseRolesCell(
   cell: string,
@@ -183,14 +93,6 @@ function parseRolesCell(
   return roles;
 }
 
-function emptyToNull(cell: string | undefined): string | null {
-  if (cell === undefined) {
-    return null;
-  }
-  const trimmed = cell.trim();
-  return trimmed.length === 0 ? null : trimmed;
-}
-
 /**
  * Decodes and shape-validates the whole file. Rows that fail shape checks
  * are excluded from `rows` and reported in `errors`; the service still runs
@@ -202,12 +104,21 @@ export function parseBulkImportCsv(csvText: string): ParsedBulkImportFile {
   if (csvText.trim().length === 0) {
     throw fileError("file", "The uploaded CSV file is empty.");
   }
-  const records = decodeRecords(csvText);
+  const records = decodeCsvRecords(csvText);
   const headerRecord = records[0];
   if (headerRecord === undefined) {
     throw fileError("file", "The uploaded CSV file is empty.");
   }
-  const headers = validateHeaders(headerRecord.cells);
+  const headers = validateCsvHeaders(headerRecord.cells, {
+    requiredColumns: BULK_USER_IMPORT_REQUIRED_COLUMNS,
+    optionalColumns: BULK_USER_IMPORT_OPTIONAL_COLUMNS,
+    rejectedColumns: {
+      programme_code:
+        "Programme affiliation is not imported: users are affiliated by department_code only, and programme membership is set by cohort registration. Remove the programme column.",
+      program_code:
+        "Programme affiliation is not imported: users are affiliated by department_code only, and programme membership is set by cohort registration. Remove the programme column.",
+    },
+  });
   const dataRecords = records.slice(1);
   if (dataRecords.length === 0) {
     throw fileError(

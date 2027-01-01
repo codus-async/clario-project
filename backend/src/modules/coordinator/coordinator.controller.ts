@@ -1,5 +1,9 @@
 import type { RequestHandler } from "express";
 
+import { AppError } from "../../errors/app-error.js";
+import { ERROR_CODES } from "../../errors/error-codes.js";
+import { readCsvUploadText } from "../../infrastructure/csv-import/csv-upload.js";
+
 import {
   getValidatedBody,
   getValidatedParams,
@@ -8,6 +12,7 @@ import {
 import type { CohortStudentService } from "./cohort-student.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
 import type {
+  BulkImportCohortStudentsQuery,
   CohortStudentIdParams,
   ListCohortStudentsQuery,
   RegisterCohortStudentBody,
@@ -25,6 +30,7 @@ import type {
 export interface CoordinatorController {
   listStudents: RequestHandler;
   registerStudent: RequestHandler;
+  bulkImportStudents: RequestHandler;
   updateStudent: RequestHandler;
   removeStudent: RequestHandler;
 }
@@ -46,6 +52,33 @@ export function createCoordinatorController(deps: {
     res
       .status(201)
       .json(await cohortService.registerStudent({ ...scope, body }));
+  };
+
+  const bulkImportStudents: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { dry_run } = getValidatedQuery<BulkImportCohortStudentsQuery>(req);
+    const csvText = readCsvUploadText(req.file);
+    const report = await cohortService.bulkImportStudents({
+      ...scope,
+      csvText,
+      dryRun: dry_run,
+    });
+    if (dry_run) {
+      // Preview: always the report; nothing was written.
+      res.status(200).json(report);
+      return;
+    }
+    if (!report.valid) {
+      // Confirm step rejected atomically; the report rides as an RFC 9457
+      // extension member, exactly as the F-13 bulk import.
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        "The cohort import was rejected; no students were registered. See import_report for the per-row errors.",
+        undefined,
+        { import_report: report },
+      );
+    }
+    res.status(201).json(report);
   };
 
   const updateStudent: RequestHandler = async (req, res) => {
@@ -74,5 +107,11 @@ export function createCoordinatorController(deps: {
     );
   };
 
-  return { listStudents, registerStudent, updateStudent, removeStudent };
+  return {
+    listStudents,
+    registerStudent,
+    bulkImportStudents,
+    updateStudent,
+    removeStudent,
+  };
 }

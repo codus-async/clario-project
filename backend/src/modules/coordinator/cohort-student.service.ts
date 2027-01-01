@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
+
 import {
   GuardianConsentStatus,
   RoleCode,
   StudentCohortStatus,
   UserAccountStatus,
+  type BulkUserImportRowError,
 } from "@clario/shared-contracts";
 
 import { AppError } from "../../errors/app-error.js";
@@ -31,6 +34,7 @@ import {
   institutionCapacityExceeded,
   readInstitutionUserCapacity,
 } from "../institution/institution-capacity.js";
+import { parseBulkCohortImportCsv } from "./cohort-student-import.csv.js";
 import { appendCoordinatorAudit } from "./coordinator-audit.js";
 import {
   assertCoordinatorScopeWritable,
@@ -45,9 +49,12 @@ import {
   serializeCohortStudent,
   type CohortStudentDerived,
   type CohortStudentRow,
+  type BulkCohortImportReportWire,
   type CohortStudentWire,
 } from "./cohort-student.serializer.js";
 import type {
+  BulkImportCohortStudentsCommand,
+  BulkImportCohortStudentsResult,
   ListCohortStudentsCommand,
   ListCohortStudentsResult,
   RegisterCohortStudentCommand,
@@ -58,6 +65,7 @@ import type {
   UpdateCohortStudentResult,
 } from "./cohort-student.types.js";
 import type {
+  BulkImportCohortStudentRow,
   RegisterExistingCohortStudentBody,
   RegisterNewCohortStudentBody,
 } from "./schemas/cohort-students.schemas.js";
@@ -1221,5 +1229,574 @@ export class CohortStudentService {
         return wire;
       },
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // Bulk cohort CSV import (F-19, Step 2)
+  // -------------------------------------------------------------------------
+
+  /**
+   * `POST /coordinator/students/bulk-import?dry_run=true|false` — atomic
+   * bulk cohort registration mirroring the settled F-13 contract. The whole
+   * file is validated first — row shape, guardian consistency, in-file
+   * duplicates, existing-identity matching, in-cohort duplicates and
+   * capacity for the batch's *new* users — and any error rejects
+   * everything: no partial import, ever. A dry run performs the same
+   * validation (under the lifecycle lock, scope write guard included) and
+   * writes nothing: no users, registrations, outbox events or audit record.
+   * A rejected import likewise writes nothing; the per-row report (never
+   * echoing cell values) is the record of the attempt.
+   *
+   * Row identity matching: a row whose email and matriculation number both
+   * match the same existing tenant STUDENT user registers that user
+   * (INVITED allowed, DEACTIVATED rejected, no capacity consumed, identity
+   * fields in the file are not applied — they belong to the IA's F-13
+   * surface). Email and matriculation pointing at different users, or one
+   * matching while the other disagrees, is a per-row identity-mismatch
+   * error — the import never guesses which copy is right. A row matching
+   * nobody creates the INVITED student exactly as single registration does
+   * (STUDENT role, programme's department, capacity gate, invitation
+   * outbox). Every registered student gets the cohort notification
+   * (FR-061); one batch audit record carries counts and IDs only.
+   */
+  async bulkImportStudents(
+    command: BulkImportCohortStudentsCommand,
+  ): Promise<BulkImportCohortStudentsResult> {
+    assertCoordinatorCommand(command);
+    const { dryRun } = command;
+    const parsed = parseBulkCohortImportCsv(command.csvText);
+    const errors: BulkUserImportRowError[] = [...parsed.errors];
+    const invalidLines = new Set<number>(
+      errors.flatMap((error) => (error.row === null ? [] : [error.row])),
+    );
+    const duplicateLines = new Set<number>();
+
+    // Guardian-consent consistency per row (FR-041, record-only OD-22),
+    // identical rules to single registration.
+    const guardianByLine = new Map<number, GuardianState>();
+    for (const { line, row } of parsed.rows) {
+      try {
+        guardianByLine.set(
+          line,
+          resolveGuardianState({
+            isUnder18: row.is_under_18,
+            guardianName: row.guardian_name,
+            guardianEmail: row.guardian_email,
+            guardianConsentStatus: row.guardian_consent_status,
+          }),
+        );
+      } catch (error) {
+        if (!(error instanceof AppError)) {
+          throw error;
+        }
+        const fieldError = error.fieldErrors?.[0];
+        errors.push({
+          row: line,
+          field: fieldError?.field ?? "guardian_consent_status",
+          code: "GUARDIAN_INCONSISTENT",
+          message: fieldError?.message ?? error.message,
+        });
+        invalidLines.add(line);
+      }
+    }
+
+    // In-file duplicates, case-insensitive (emails and matriculation
+    // numbers are CITEXT).
+    const firstEmailLine = new Map<string, number>();
+    const firstMatricLine = new Map<string, number>();
+    for (const { line, row } of parsed.rows) {
+      const emailKey = row.email.toLowerCase();
+      const firstEmail = firstEmailLine.get(emailKey);
+      if (firstEmail === undefined) {
+        firstEmailLine.set(emailKey, line);
+      } else {
+        errors.push({
+          row: line,
+          field: "email",
+          code: "DUPLICATE_IN_FILE",
+          message: `email duplicates row ${String(firstEmail)} in this file.`,
+        });
+        invalidLines.add(line);
+        duplicateLines.add(line);
+      }
+      const matricKey = row.matriculation_number.toLowerCase();
+      const firstMatric = firstMatricLine.get(matricKey);
+      if (firstMatric === undefined) {
+        firstMatricLine.set(matricKey, line);
+      } else {
+        errors.push({
+          row: line,
+          field: "matriculation_number",
+          code: "DUPLICATE_IN_FILE",
+          message: `matriculation_number duplicates row ${String(firstMatric)} in this file.`,
+        });
+        invalidLines.add(line);
+        duplicateLines.add(line);
+      }
+    }
+
+    try {
+      return await this.deps.runInTenantTransaction(
+        command.tenantContext,
+        async (tx) => {
+          // One lock for capacity + duplicate checks, shared with F-13 and
+          // single cohort registration (FR-039/FR-060).
+          await acquireInstitutionLifecycleLock(tx, command.institutionId);
+          const scope = await this.loadScope(tx, command);
+          assertCoordinatorScopeWritable(scope);
+          if (!dryRun) {
+            // Same lock order as single registration (lifecycle, then
+            // emails), emails sorted so concurrent imports cannot deadlock.
+            const emails = [
+              ...new Set(
+                parsed.rows.map(({ row }) => row.email.toLowerCase()),
+              ),
+            ].sort();
+            for (const email of emails) {
+              await this.acquireEmailLock(tx, email);
+            }
+          }
+
+          // Existing identities: email globally (login resolves across
+          // tenants), matriculation number (= institutional ID) within the
+          // tenant.
+          const emails = parsed.rows.map(({ row }) => row.email);
+          const usersByEmail =
+            emails.length === 0
+              ? []
+              : await tx.users.findMany({
+                  where: { email: { in: emails } },
+                  select: {
+                    ...STUDENT_USER_SELECT,
+                    institution_id: true,
+                    is_platform_admin: true,
+                  },
+                });
+          const userByEmailKey = new Map(
+            usersByEmail.map((user) => [user.email.toLowerCase(), user]),
+          );
+          const matriculationNumbers = parsed.rows.map(
+            ({ row }) => row.matriculation_number,
+          );
+          const usersByMatric =
+            matriculationNumbers.length === 0
+              ? []
+              : await tx.users.findMany({
+                  where: {
+                    institution_id: scope.institutionId,
+                    institutional_id_number: { in: matriculationNumbers },
+                  },
+                  select: {
+                    ...STUDENT_USER_SELECT,
+                    institution_id: true,
+                    is_platform_admin: true,
+                  },
+                });
+          const userByMatricKey = new Map(
+            usersByMatric.flatMap((user) =>
+              user.institutional_id_number === null
+                ? []
+                : [
+                    [
+                      user.institutional_id_number.toLowerCase(),
+                      user,
+                    ] as const,
+                  ],
+            ),
+          );
+
+          const candidateIds = [
+            ...new Set([
+              ...usersByEmail.map((user) => user.id),
+              ...usersByMatric.map((user) => user.id),
+            ]),
+          ];
+          const studentRoles =
+            candidateIds.length === 0
+              ? []
+              : await tx.user_role_assignments.findMany({
+                  where: {
+                    institution_id: scope.institutionId,
+                    user_id: { in: candidateIds },
+                    role_code: RoleCode.STUDENT,
+                    status: "ACTIVE",
+                  },
+                  select: { user_id: true },
+                });
+          const studentRoleUserIds = new Set(
+            studentRoles.map((row) => row.user_id),
+          );
+
+          // Registrations already in this cohort, by student or by
+          // matriculation number (FR-060).
+          const cohortRegistrations =
+            matriculationNumbers.length === 0 && candidateIds.length === 0
+              ? []
+              : await tx.student_project_registrations.findMany({
+                  where: {
+                    institution_id: scope.institutionId,
+                    programme_id: scope.programmeId,
+                    academic_session_id: scope.academicSessionId,
+                    OR: [
+                      {
+                        matriculation_number: { in: matriculationNumbers },
+                      },
+                      ...(candidateIds.length === 0
+                        ? []
+                        : [{ student_user_id: { in: candidateIds } }]),
+                    ],
+                  },
+                  select: { student_user_id: true, matriculation_number: true },
+                });
+          const registeredStudentIds = new Set(
+            cohortRegistrations.map((row) => row.student_user_id),
+          );
+          const registeredMatricKeys = new Set(
+            cohortRegistrations.map((row) =>
+              row.matriculation_number.toLowerCase(),
+            ),
+          );
+
+          interface ClassifiedRow {
+            line: number;
+            row: BulkImportCohortStudentRow;
+            existingStudent: StudentUserRow | null;
+          }
+          const classified: ClassifiedRow[] = [];
+          for (const { line, row } of parsed.rows) {
+            const byEmail = userByEmailKey.get(row.email.toLowerCase());
+            const byMatric = userByMatricKey.get(
+              row.matriculation_number.toLowerCase(),
+            );
+            const rowError = (
+              field: string,
+              code: string,
+              message: string,
+            ): void => {
+              errors.push({ row: line, field, code, message });
+              invalidLines.add(line);
+            };
+
+            if (
+              byEmail !== undefined &&
+              byMatric !== undefined &&
+              byEmail.id !== byMatric.id
+            ) {
+              rowError(
+                "email",
+                "IDENTITY_MISMATCH",
+                "email and matriculation_number belong to different existing users; correct the row so both identify the same student.",
+              );
+              continue;
+            }
+            const matched = byEmail ?? byMatric;
+            if (matched === undefined) {
+              if (
+                registeredMatricKeys.has(
+                  row.matriculation_number.toLowerCase(),
+                )
+              ) {
+                rowError(
+                  "matriculation_number",
+                  "ALREADY_REGISTERED_IN_COHORT",
+                  "A student with this matriculation number is already registered in this programme and academic session cohort (FR-060).",
+                );
+                continue;
+              }
+              classified.push({ line, row, existingStudent: null });
+              continue;
+            }
+            if (
+              matched.institution_id !== scope.institutionId ||
+              matched.is_platform_admin
+            ) {
+              // Email is global: an account in another tenant (or a
+              // platform admin) can never be cohort-registered here, and a
+              // new user cannot reuse the email.
+              rowError(
+                "email",
+                "EMAIL_ALREADY_EXISTS",
+                "An account with this email already exists.",
+              );
+              continue;
+            }
+            if (
+              byEmail !== undefined &&
+              (matched.institutional_id_number === null ||
+                matched.institutional_id_number.toLowerCase() !==
+                  row.matriculation_number.toLowerCase())
+            ) {
+              rowError(
+                "matriculation_number",
+                "IDENTITY_MISMATCH",
+                "matriculation_number does not match the existing account for this email; correct the row or fix the institutional ID first (F-13).",
+              );
+              continue;
+            }
+            if (
+              byMatric !== undefined &&
+              matched.email.toLowerCase() !== row.email.toLowerCase()
+            ) {
+              rowError(
+                "email",
+                "IDENTITY_MISMATCH",
+                "email does not match the existing account for this matriculation_number; correct the row or fix the account email first (F-13).",
+              );
+              continue;
+            }
+            if (matched.account_status === UserAccountStatus.DEACTIVATED) {
+              rowError(
+                "email",
+                "STUDENT_DEACTIVATED",
+                "The existing account for this row is deactivated and cannot be registered into a cohort.",
+              );
+              continue;
+            }
+            if (!studentRoleUserIds.has(matched.id)) {
+              rowError(
+                "email",
+                "NOT_A_STUDENT",
+                "The existing account for this row does not hold the STUDENT role (FR-059).",
+              );
+              continue;
+            }
+            if (
+              registeredStudentIds.has(matched.id) ||
+              registeredMatricKeys.has(row.matriculation_number.toLowerCase())
+            ) {
+              rowError(
+                "matriculation_number",
+                "ALREADY_REGISTERED_IN_COHORT",
+                "This student is already registered in this programme and academic session cohort (FR-060).",
+              );
+              continue;
+            }
+            classified.push({ line, row, existingStudent: matched });
+          }
+
+          // Capacity for the batch's new users only (FR-039): existing
+          // students consume none, exactly as single registration.
+          // Duplicate-in-file second occurrences are the same identity and
+          // are not double-counted.
+          const requestedUsers = classified.filter(
+            (entry) =>
+              entry.existingStudent === null &&
+              !duplicateLines.has(entry.line),
+          ).length;
+          const capacity = await readInstitutionUserCapacity(
+            tx,
+            scope.institutionId,
+          );
+          const { countedUsers, limit } = capacity;
+          if (institutionCapacityExceeded(capacity, requestedUsers)) {
+            errors.push({
+              row: null,
+              field: "capacity",
+              code: "CAPACITY_EXCEEDED",
+              message: `Importing ${String(requestedUsers)} new student user(s) would exceed the institution user capacity: ${String(countedUsers)} of ${String(limit)} users (ACTIVE + INVITED) already counted (FR-039). Existing students in the file consume no capacity.`,
+            });
+          }
+
+          errors.sort(
+            (a, b) =>
+              (a.row ?? Number.MAX_SAFE_INTEGER) -
+                (b.row ?? Number.MAX_SAFE_INTEGER) ||
+              a.field.localeCompare(b.field),
+          );
+          const validClassified = classified.filter(
+            (entry) => !invalidLines.has(entry.line),
+          );
+          const report: BulkCohortImportReportWire = {
+            dry_run: dryRun,
+            valid: errors.length === 0,
+            total_rows: parsed.totalRows,
+            valid_rows: parsed.totalRows - invalidLines.size,
+            error_rows: invalidLines.size,
+            errors,
+            capacity: {
+              counted_users: countedUsers,
+              limit,
+              requested_users: requestedUsers,
+            },
+            existing_student_rows: validClassified.filter(
+              (entry) => entry.existingStudent !== null,
+            ).length,
+            new_student_rows: validClassified.filter(
+              (entry) => entry.existingStudent === null,
+            ).length,
+            import_id: null,
+            created_count: 0,
+            created_registration_ids: [],
+            created_user_ids: [],
+          };
+          if (dryRun || errors.length > 0) {
+            return report;
+          }
+
+          const institutionName = await this.requireInstitutionName(
+            tx,
+            scope.institutionId,
+          );
+          const now = new Date();
+          const invitationExpiresAt = new Date(
+            now.getTime() + INVITATION_TTL_MS,
+          );
+          const prepared = classified.map((entry) => {
+            const guardian = guardianByLine.get(entry.line);
+            if (guardian === undefined) {
+              // Unreachable: guardian errors reject the batch above.
+              throw new Error("bulk cohort import row missing guardian state");
+            }
+            return {
+              ...entry,
+              guardian,
+              registrationId: randomUUID(),
+              userId: entry.existingStudent?.id ?? randomUUID(),
+              rawToken:
+                entry.existingStudent === null
+                  ? generateSingleUseToken()
+                  : null,
+            };
+          });
+          const newEntries = prepared.filter(
+            (entry) => entry.existingStudent === null,
+          );
+
+          if (newEntries.length > 0) {
+            await tx.users.createMany({
+              data: newEntries.map((entry) => ({
+                id: entry.userId,
+                institution_id: scope.institutionId,
+                is_platform_admin: false,
+                full_name: entry.row.full_name,
+                email: entry.row.email,
+                institutional_id_number: entry.row.matriculation_number,
+                primary_department_id: scope.departmentId,
+                account_status: UserAccountStatus.INVITED,
+                is_under_18: entry.guardian.isUnder18,
+                guardian_name: entry.guardian.guardianName,
+                guardian_email: entry.guardian.guardianEmail,
+                guardian_consent_status: entry.guardian
+                  .guardianConsentStatus as guardian_consent_status_enum,
+                mfa_required: false,
+                invitation_token_hash: hashSingleUseToken(
+                  entry.rawToken ?? "",
+                ),
+                invitation_expires_at: invitationExpiresAt,
+                created_at: now,
+                updated_at: now,
+              })),
+            });
+            await tx.user_role_assignments.createMany({
+              data: newEntries.map((entry) => ({
+                institution_id: scope.institutionId,
+                user_id: entry.userId,
+                role_code: RoleCode.STUDENT,
+                assigned_by_user_id: command.actor.userId,
+              })),
+            });
+          }
+          await tx.student_project_registrations.createMany({
+            data: prepared.map((entry) => ({
+              id: entry.registrationId,
+              institution_id: scope.institutionId,
+              programme_id: scope.programmeId,
+              academic_session_id: scope.academicSessionId,
+              student_user_id: entry.userId,
+              matriculation_number:
+                entry.existingStudent?.institutional_id_number ??
+                entry.row.matriculation_number,
+              cohort_status:
+                StudentCohortStatus.REGISTERED_AWAITING_TOPIC as student_cohort_status_enum,
+              registered_by_coordinator_id: command.actor.userId,
+            })),
+          });
+          await tx.transactional_outbox_events.createMany({
+            data: [
+              ...newEntries.map((entry) => ({
+                institution_id: scope.institutionId,
+                event_type: INSTITUTIONAL_USER_INVITATION_EVENT,
+                aggregate_type: "user",
+                aggregate_id: entry.userId,
+                payload_jsonb: {
+                  institution_id: scope.institutionId,
+                  institution_name: institutionName,
+                  email: entry.row.email,
+                  full_name: entry.row.full_name,
+                  token_encrypted: this.deps.payloadCipher.encrypt(
+                    entry.rawToken ?? "",
+                    `${entry.userId}|${INSTITUTIONAL_USER_INVITATION_EVENT}`,
+                  ),
+                  expires_at_utc: invitationExpiresAt.toISOString(),
+                  mfa_required: false,
+                } satisfies Prisma.InputJsonObject,
+              })),
+              ...prepared.map((entry) => ({
+                institution_id: scope.institutionId,
+                event_type: COHORT_REGISTRATION_NOTIFICATION_EVENT,
+                aggregate_type: "student_project_registration",
+                aggregate_id: entry.registrationId,
+                payload_jsonb: {
+                  institution_id: scope.institutionId,
+                  institution_name: institutionName,
+                  email: entry.existingStudent?.email ?? entry.row.email,
+                  full_name:
+                    entry.existingStudent?.full_name ?? entry.row.full_name,
+                  programme_name: scope.programmeName,
+                  programme_code: scope.programmeCode,
+                  academic_session_label: scope.academicSessionLabel,
+                  matriculation_number:
+                    entry.existingStudent?.institutional_id_number ??
+                    entry.row.matriculation_number,
+                } satisfies Prisma.InputJsonObject,
+              })),
+            ],
+          });
+
+          const importId = randomUUID();
+          await appendCoordinatorAudit(
+            this.deps.auditWriter.appendAuditRecord,
+            tx,
+            {
+              scope,
+              actor: command.actor,
+              actionCode: AUDIT_ACTIONS.COHORT_REGISTRATIONS_BULK_IMPORTED,
+              targetEntityType: "cohort_registration_import",
+              targetEntityId: importId,
+              resultingState: {
+                total_rows: parsed.totalRows,
+                created_count: prepared.length,
+                existing_student_count: prepared.filter(
+                  (entry) => entry.existingStudent !== null,
+                ).length,
+                new_student_count: newEntries.length,
+                created_registration_ids: prepared.map(
+                  (entry) => entry.registrationId,
+                ),
+                created_user_ids: newEntries.map((entry) => entry.userId),
+                counted_users_before: countedUsers,
+                capacity_limit: limit,
+              },
+            },
+          );
+
+          return {
+            ...report,
+            import_id: importId,
+            created_count: prepared.length,
+            created_registration_ids: prepared.map(
+              (entry) => entry.registrationId,
+            ),
+            created_user_ids: newEntries.map((entry) => entry.userId),
+          };
+        },
+      );
+    } catch (error) {
+      const fieldError = uniqueViolationToFieldError(error);
+      if (fieldError !== null) {
+        throw fieldError;
+      }
+      throw error;
+    }
   }
 }
