@@ -14,6 +14,11 @@ import {
   listInstitutionsQuerySchema,
   updateInstitutionBodySchema,
 } from "./schemas/institution.schemas.js";
+import {
+  deactivatePlatformAdminBodySchema,
+  invitePlatformAdminBodySchema,
+  platformAdminIdParamsSchema,
+} from "./schemas/platform-admin.schemas.js";
 
 /**
  * F-01 platform-administration routes (REST §3 Module A). The router is mounted
@@ -62,6 +67,22 @@ export function createPlatformRouter(controller: PlatformController): Router {
     createParamsValidator(institutionIdParamsSchema),
     createBodyValidator(initiateArchiveExportBodySchema),
     controller.initiateArchiveExport,
+  );
+
+  // F-05 Platform Administrator Management (FR-018–FR-021), same PEP gate.
+  router.get("/admins", controller.listPlatformAdmins);
+
+  router.post(
+    "/admins/invite",
+    createBodyValidator(invitePlatformAdminBodySchema),
+    controller.invitePlatformAdmin,
+  );
+
+  router.post(
+    "/admins/:user_id/deactivate",
+    createParamsValidator(platformAdminIdParamsSchema),
+    createBodyValidator(deactivatePlatformAdminBodySchema),
+    controller.deactivatePlatformAdmin,
   );
 
   return router;

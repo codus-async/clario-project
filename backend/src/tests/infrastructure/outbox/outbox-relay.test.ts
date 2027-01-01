@@ -14,6 +14,7 @@ import {
 import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
+  PLATFORM_ADMIN_INVITATION_EVENT,
 } from "../../../infrastructure/outbox/outbox-events.js";
 import {
   OutboxRelay,
@@ -186,6 +187,42 @@ describe("EmailTemplateRenderer (F-71)", () => {
     );
     expect(message.idempotencyKey).toBe(EVENT_ID);
     expect(message.eventType).toBe(INSTITUTION_ONBOARDING_INVITATION_EVENT);
+  });
+
+  it("decrypts the F-05 platform-admin invitation token and renders an activation link", () => {
+    const cipher = new PayloadCipher(KEY);
+    const renderer = new EmailTemplateRenderer({
+      cipher,
+      appBaseUrl: "https://clario.example.edu/",
+    });
+
+    const message = renderer.render({
+      id: EVENT_ID,
+      institutionId: null,
+      eventType: PLATFORM_ADMIN_INVITATION_EVENT,
+      aggregateType: "user",
+      aggregateId: USER_ID,
+      payload: {
+        email: "root@example.edu",
+        full_name: "Ada Admin",
+        token_encrypted: cipher.encrypt(
+          RAW_TOKEN,
+          `${USER_ID}|${PLATFORM_ADMIN_INVITATION_EVENT}`,
+        ),
+        expires_at_utc: "2026-12-31T15:00:00.000Z",
+        invitation_kind: "BOOTSTRAP",
+      },
+      createdAt: new Date("2026-12-31T14:30:00.000Z"),
+    });
+
+    expect(message.to).toBe("root@example.edu");
+    expect(message.subject).toContain("platform admin");
+    expect(message.text).toContain("first Platform Admin");
+    expect(message.text).toContain("multi-factor authentication");
+    expect(message.text).toContain(
+      `https://clario.example.edu/activate?token=${encodeURIComponent(RAW_TOKEN)}`,
+    );
+    expect(message.eventType).toBe(PLATFORM_ADMIN_INVITATION_EVENT);
   });
 
   it("refuses unregistered event types instead of guessing a template", () => {

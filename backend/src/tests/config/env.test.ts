@@ -180,6 +180,39 @@ describe("EnvironmentSchema", () => {
     expect(result.success).toBe(false);
   });
 
+  it("accepts bootstrap platform admin name and email together (F-05)", () => {
+    const result = EnvironmentSchema.safeParse({
+      ...validEnv,
+      BOOTSTRAP_PLATFORM_ADMIN_NAME: "Ada Admin",
+      BOOTSTRAP_PLATFORM_ADMIN_EMAIL: "ada@example.com",
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.BOOTSTRAP_PLATFORM_ADMIN_EMAIL).toBe(
+        "ada@example.com",
+      );
+    }
+  });
+
+  it("rejects a bootstrap name without an email (F-05)", () => {
+    const result = EnvironmentSchema.safeParse({
+      ...validEnv,
+      BOOTSTRAP_PLATFORM_ADMIN_NAME: "Ada Admin",
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects a bootstrap email without a name (F-05)", () => {
+    const result = EnvironmentSchema.safeParse({
+      ...validEnv,
+      BOOTSTRAP_PLATFORM_ADMIN_EMAIL: "ada@example.com",
+    });
+
+    expect(result.success).toBe(false);
+  });
+
   it("defaults the outbox relay and email configuration", () => {
     const result = EnvironmentSchema.safeParse(validEnv);
 

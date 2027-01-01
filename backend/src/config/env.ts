@@ -204,8 +204,43 @@ export const EnvironmentSchema = z.object({
     .number()
     .int()
     .positive()
-    .default(200)
+    .default(200),
+
+  /**
+   * First Platform Admin bootstrap (F-05 Step 1). Both values are optional
+   * at process level — the API/worker boot without them — but the bootstrap
+   * command refuses to run unless both are set, and setting only one is a
+   * configuration error (checked below). The command is idempotent: it
+   * no-ops once an ACTIVE or INVITED platform admin exists, so leaving
+   * these set after first boot is harmless.
+   */
+  BOOTSTRAP_PLATFORM_ADMIN_NAME: z
+    .string()
+    .trim()
+    .min(2)
+    .max(100)
+    .optional(),
+  BOOTSTRAP_PLATFORM_ADMIN_EMAIL: z
+    .string()
+    .trim()
+    .max(254)
+    .pipe(z.email())
+    .optional()
 }).superRefine((data, ctx) => {
+  const bootstrapNameSet = data.BOOTSTRAP_PLATFORM_ADMIN_NAME !== undefined;
+  const bootstrapEmailSet = data.BOOTSTRAP_PLATFORM_ADMIN_EMAIL !== undefined;
+  if (bootstrapNameSet !== bootstrapEmailSet) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [
+        bootstrapNameSet
+          ? "BOOTSTRAP_PLATFORM_ADMIN_EMAIL"
+          : "BOOTSTRAP_PLATFORM_ADMIN_NAME",
+      ],
+      message:
+        "BOOTSTRAP_PLATFORM_ADMIN_NAME and BOOTSTRAP_PLATFORM_ADMIN_EMAIL must be set together (or both omitted)",
+    });
+  }
   // `cooldownSecondsFor` computes min(base × multiplier^n, max); a base above
   // the max would silently never apply, so reject the misconfiguration at
   // startup instead.
