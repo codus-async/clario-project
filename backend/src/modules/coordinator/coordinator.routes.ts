@@ -1,5 +1,19 @@
 import { Router } from "express";
 
+import {
+  createBodyValidator,
+  createParamsValidator,
+  createQueryValidator,
+} from "../../middleware/request-validation.js";
+import type { CoordinatorController } from "./coordinator.controller.js";
+import {
+  cohortStudentIdParamsSchema,
+  listCohortStudentsQuerySchema,
+  registerCohortStudentBodySchema,
+  removeCohortStudentBodySchema,
+  updateCohortStudentBodySchema,
+} from "./schemas/cohort-students.schemas.js";
+
 /**
  * Slice 4 route surfaces (REST Modules C/D), mounted after the F-66 PEP:
  *
@@ -18,12 +32,39 @@ import { Router } from "express";
  *   status or other academic content (the `/projects` prefix is
  *   non-confidential metadata in the PEP, FR-230).
  *
- * Step 0 registers no endpoints: unknown paths keep the existing 404
- * behaviour, and PEP denials on these prefixes are the wiring proof.
- * Steps 1–6 add their routes to these routers.
+ * Step 1 (F-19) registers the cohort routes; bulk cohort CSV (Step 2),
+ * allocation/groups (Step 3) and supervisor assignment/reassignment
+ * (Steps 5–6) add theirs here. Unknown paths keep the existing 404
+ * behaviour.
  */
-export function createCoordinatorRouter(): Router {
+export function createCoordinatorRouter(
+  controller: CoordinatorController,
+): Router {
   const router: Router = Router();
+
+  router.get(
+    "/students",
+    createQueryValidator(listCohortStudentsQuerySchema),
+    controller.listStudents,
+  );
+  router.post(
+    "/students",
+    createBodyValidator(registerCohortStudentBodySchema),
+    controller.registerStudent,
+  );
+  router.patch(
+    "/students/:registration_id",
+    createParamsValidator(cohortStudentIdParamsSchema),
+    createBodyValidator(updateCohortStudentBodySchema),
+    controller.updateStudent,
+  );
+  router.post(
+    "/students/:registration_id/remove",
+    createParamsValidator(cohortStudentIdParamsSchema),
+    createBodyValidator(removeCohortStudentBodySchema),
+    controller.removeStudent,
+  );
+
   return router;
 }
 
