@@ -793,7 +793,7 @@ CREATE TABLE storage_objects (
     validated_mime_type VARCHAR(120) NOT NULL,
     file_size_bytes BIGINT NOT NULL CHECK (file_size_bytes > 0 AND file_size_bytes <= 52428800), -- Max 50 MB
     sha256_checksum CHAR(64) NOT NULL,
-    malware_scan_status malware_scan_status_enum NOT NULL DEFAULT 'CLEAN' CHECK (malware_scan_status = 'CLEAN'),
+    malware_scan_status malware_scan_status_enum NOT NULL DEFAULT 'CLEAN' CHECK (malware_scan_status IN ('PENDING_SCAN', 'CLEAN', 'REJECTED_INFECTED')), -- Slice 5 Step 0: full scan lifecycle; code writes PENDING_SCAN explicitly
     encryption_key_ref VARCHAR(120) NOT NULL,
     upload_idempotency_token VARCHAR(120) NOT NULL UNIQUE,
     is_immutable_formal_version BOOLEAN NOT NULL DEFAULT FALSE,

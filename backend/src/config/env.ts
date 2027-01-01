@@ -225,7 +225,50 @@ export const EnvironmentSchema = z.object({
     .trim()
     .max(254)
     .pipe(z.email())
-    .optional()
+    .optional(),
+
+  /**
+   * Document storage (F-76–F-78, Slice 5 Step 0). `local` is the
+   * dev/test filesystem driver; `s3` is any S3-compatible object store
+   * (decision 3). Production must select `s3` with a bucket and
+   * credentials — enforced below, like the log-only email transport —
+   * so academic documents can never silently land on an API disk.
+   * Provider/bucket/credentials are the user's production decision
+   * (OD-15); development proceeds against the local driver regardless.
+   */
+  STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
+  /** Local driver root directory (keys are opaque UUID paths under it). */
+  STORAGE_LOCAL_ROOT: z.string().trim().min(1).default("./storage-data"),
+  /** Bucket name recorded on every storage object (local sentinel ok). */
+  STORAGE_BUCKET: z.string().trim().min(1).max(100).default("clario-local"),
+  /** S3-compatible endpoint (omit for AWS S3 regional endpoint). */
+  STORAGE_S3_ENDPOINT: z.url().optional(),
+  STORAGE_S3_REGION: z.string().trim().min(1).default("us-east-1"),
+  STORAGE_S3_ACCESS_KEY_ID: z.string().trim().min(1).optional(),
+  STORAGE_S3_SECRET_ACCESS_KEY: z.string().trim().min(1).optional(),
+  STORAGE_S3_SESSION_TOKEN: z.string().trim().min(1).optional(),
+  /**
+   * Recorded as `storage_objects.encryption_key_ref`: the provider/KMS
+   * key reference for server-side encryption, or the documented local
+   * sentinel. Never a key itself.
+   */
+  STORAGE_ENCRYPTION_KEY_REF: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .default("local-filesystem-dev-only"),
+
+  /**
+   * Malware scanning (FR-263). `clamd` talks INSTREAM to a ClamAV
+   * daemon and fails closed when unreachable; `bypass` is an explicit
+   * development-only mode (deterministic clean result) rejected in
+   * production below — an upload must never be silently `CLEAN`.
+   */
+  MALWARE_SCAN_MODE: z.enum(["clamd", "bypass"]).default("bypass"),
+  CLAMD_HOST: z.string().trim().min(1).default("127.0.0.1"),
+  CLAMD_PORT: z.coerce.number().int().positive().max(65535).default(3310),
+  CLAMD_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000)
 }).superRefine((data, ctx) => {
   const bootstrapNameSet = data.BOOTSTRAP_PLATFORM_ADMIN_NAME !== undefined;
   const bootstrapEmailSet = data.BOOTSTRAP_PLATFORM_ADMIN_EMAIL !== undefined;
@@ -262,6 +305,41 @@ export const EnvironmentSchema = z.object({
       path: ["EMAIL_TRANSPORT"],
       message:
         "the log-only email transport must not run in production (transactional email would be silently dropped)",
+    });
+  }
+
+  if (data.NODE_ENV === "production" && data.STORAGE_DRIVER !== "s3") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["STORAGE_DRIVER"],
+      message:
+        "production document storage must use the s3 driver (set STORAGE_DRIVER=s3 with bucket and credentials); the local filesystem driver is dev/test only",
+    });
+  }
+
+  if (data.STORAGE_DRIVER === "s3") {
+    if (data.STORAGE_S3_ACCESS_KEY_ID === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["STORAGE_S3_ACCESS_KEY_ID"],
+        message: "required when STORAGE_DRIVER=s3",
+      });
+    }
+    if (data.STORAGE_S3_SECRET_ACCESS_KEY === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["STORAGE_S3_SECRET_ACCESS_KEY"],
+        message: "required when STORAGE_DRIVER=s3",
+      });
+    }
+  }
+
+  if (data.NODE_ENV === "production" && data.MALWARE_SCAN_MODE !== "clamd") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["MALWARE_SCAN_MODE"],
+      message:
+        "production uploads must be malware-scanned (set MALWARE_SCAN_MODE=clamd); the bypass mode is development-only and would mark unscanned files CLEAN",
     });
   }
 

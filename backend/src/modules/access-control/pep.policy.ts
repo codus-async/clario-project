@@ -239,6 +239,68 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       classification: "confidential",
       basis: "document versions (SEC-14)",
     },
+    // Slice 5 workspace surfaces (F-28–F-44, F-76–F-78; Step 0 pins
+    // every prefix ahead of its endpoints). Workspace, uploads and
+    // extensions carry academic content/metadata; the coordinator
+    // milestone/progress/extension/penalty surfaces are academic-record
+    // adjacent (decision 6: coordinator metadata-only, IA/PA denied
+    // throughout). The coordinator prefix rule above already covers
+    // `/coordinator/*`; the explicit entries pin intent per surface.
+    {
+      prefix: "/api/v1/projects/{id}/workspace",
+      classification: "confidential",
+      basis: "project workspace incl. approved topic (F-28, SEC-11)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/uploads",
+      classification: "confidential",
+      basis: "document uploads (F-76, SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/extensions",
+      classification: "confidential",
+      basis: "deadline extensions + evidence (F-42, SEC-14)",
+    },
+    {
+      prefix: "/api/v1/groups/{id}/shared-documents",
+      classification: "confidential",
+      basis: "shared group documents (F-37, SEC-11)",
+    },
+    {
+      prefix: "/api/v1/documents/{id}/download",
+      classification: "confidential",
+      basis: "authorised document download (F-77, FR-022/FR-056)",
+    },
+    {
+      prefix: "/api/v1/supervisor/dashboard",
+      classification: "confidential",
+      basis: "supervisor dashboard (F-28, SEC-12)",
+    },
+    {
+      prefix: "/api/v1/coordinator/milestones",
+      classification: "confidential",
+      basis: "milestone configuration (F-29, decision 6)",
+    },
+    {
+      prefix: "/api/v1/coordinator/progress-monitoring",
+      classification: "confidential",
+      basis: "coordinator progress monitoring metadata (F-31, BR-26)",
+    },
+    {
+      prefix: "/api/v1/coordinator/extensions",
+      classification: "confidential",
+      basis: "coordinator extension decisions (F-42, decision 6)",
+    },
+    {
+      prefix: "/api/v1/coordinator/late-penalty-policy",
+      classification: "confidential",
+      basis: "late-penalty policy (F-44, decision 6)",
+    },
+    {
+      prefix: "/api/v1/coordinator/late-penalties",
+      classification: "confidential",
+      basis: "late-penalty overrides (F-44, decision 6)",
+    },
 
     // Confidential academic records outside the project tree.
     {

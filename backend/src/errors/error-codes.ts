@@ -33,6 +33,19 @@ export const ERROR_CODES = {
   // VALIDATION_ERROR field errors (F-13/F-15 duplicate precedent).
   CLOSED_ACADEMIC_SESSION_READ_ONLY: "CLOSED_ACADEMIC_SESSION_READ_ONLY",
   PROGRAMME_ARCHIVED: "PROGRAMME_ARCHIVED",
+
+  // Slice 5 file-security and state conflicts (pinned in Step 0, F-76–F-78):
+  // extension/magic-byte failures are client file errors; a malware hit is
+  // unprocessable content; pending/rejected objects are never downloadable.
+  // Milestone/submission/extension state conflicts are 409s, distinct from
+  // field validation (Slice 4 precedent).
+  UNSUPPORTED_FILE_EXTENSION: "UNSUPPORTED_FILE_EXTENSION",
+  FILE_MAGIC_BYTE_MISMATCH: "FILE_MAGIC_BYTE_MISMATCH",
+  MALICIOUS_FILE_DETECTED: "MALICIOUS_FILE_DETECTED",
+  DOCUMENT_NOT_AVAILABLE: "DOCUMENT_NOT_AVAILABLE",
+  MILESTONE_LOCKED: "MILESTONE_LOCKED",
+  SUBMISSION_ALREADY_AWAITING_REVIEW: "SUBMISSION_ALREADY_AWAITING_REVIEW",
+  EXTENSION_REQUEST_STATE_CONFLICT: "EXTENSION_REQUEST_STATE_CONFLICT",
 } as const;
 
 export type DocumentedErrorCode =
@@ -129,5 +142,33 @@ export const ERROR_METADATA: Record<
   SERVICE_UNAVAILABLE: {
     status: 503,
     title: "Service Unavailable",
+  },
+  UNSUPPORTED_FILE_EXTENSION: {
+    status: 400,
+    title: "Unsupported File Extension",
+  },
+  FILE_MAGIC_BYTE_MISMATCH: {
+    status: 400,
+    title: "File Content Does Not Match Its Extension",
+  },
+  MALICIOUS_FILE_DETECTED: {
+    status: 422,
+    title: "Malicious File Detected",
+  },
+  DOCUMENT_NOT_AVAILABLE: {
+    status: 409,
+    title: "Document Not Available For Download",
+  },
+  MILESTONE_LOCKED: {
+    status: 409,
+    title: "Milestone Locked",
+  },
+  SUBMISSION_ALREADY_AWAITING_REVIEW: {
+    status: 409,
+    title: "Submission Already Awaiting Review",
+  },
+  EXTENSION_REQUEST_STATE_CONFLICT: {
+    status: 409,
+    title: "Extension Request State Conflict",
   },
 };
