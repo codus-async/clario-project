@@ -321,3 +321,78 @@ export const projectProgressSummaryDtoSchema = z.object({
 export type ProjectProgressSummaryDtoInput = z.infer<
   typeof projectProgressSummaryDtoSchema
 >;
+
+/**
+ * Slice 5 Step 3 formal submission contracts (F-32/F-35/F-43,
+ * FR-102–FR-107, FR-116–FR-118, FR-145–FR-147). A version becomes formal
+ * only after server receipt, file validation, scan and version creation
+ * commit together (DAT-03); retries carry the same idempotency token
+ * and return the original version (DAT-05). Lateness is deadline-exact
+ * server time — the grace buffer, when Step 7 configures one, affects
+ * penalty only, never `isLate` (decision 16). Coordinator payloads are
+ * metadata-only (decision 6): filename, notes, revision summary and
+ * download path are null there.
+ */
+
+/** States from which a formal submission/resubmission may be made. */
+export const SUBMITTABLE_MILESTONE_STATES = [
+  "IN_PROGRESS_NOT_SUBMITTED",
+  "REVISIONS_REQUESTED",
+  "REJECTED",
+] as const;
+export const submittableMilestoneStateSchema = z.enum(
+  SUBMITTABLE_MILESTONE_STATES,
+);
+export type SubmittableMilestoneState = z.infer<
+  typeof submittableMilestoneStateSchema
+>;
+
+/** Late-penalty consequence attached to a version (F-44, Step 7). */
+export const submissionLatePenaltyDtoSchema = z.object({
+  id: uuidSchema,
+  /** NUMERIC(10,4) decimal strings; never floats (AGENTS.md §3.4). */
+  calculatedPenaltyMarks: z.string().regex(/^-?\d+\.\d{4}$/),
+  effectivePenaltyMarks: z.string().regex(/^-?\d+\.\d{4}$/),
+  isOverridden: z.boolean(),
+});
+export type SubmissionLatePenaltyDtoInput = z.infer<
+  typeof submissionLatePenaltyDtoSchema
+>;
+
+/** One formal version as exposed in submission + history payloads. */
+export const formalSubmissionVersionDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  milestoneId: uuidSchema,
+  milestoneTitle: z.string().min(1).max(150),
+  milestoneSequenceNumber: z.number().int().positive(),
+  milestoneType: milestoneTypeSchema,
+  versionNumber: z.number().int().positive(),
+  parentVersionId: uuidSchema.nullable(),
+  storageObjectId: uuidSchema,
+  // Null on coordinator metadata-only payloads (decision 6).
+  downloadPath: z.string().nullable(),
+  sanitizedFileName: z.string().nullable(),
+  validatedExtension: allowedFileExtensionSchema,
+  fileSizeBytes: fileSizeBytesSchema,
+  submittedByUserId: uuidSchema,
+  submittedByFullName: z.string().nullable(),
+  submissionNotes: z.string().nullable(),
+  revisionSummary: z.string().nullable(),
+  serverReceiptUtc: isoDateTimeUtcSchema,
+  effectiveDeadlineUtc: isoDateTimeUtcSchema,
+  institutionTimezone: z.string().min(1),
+  deadlineDisplay: z.string().min(1),
+  isLate: z.boolean(),
+  lateDurationMinutes: z.number().int().nonnegative(),
+  lateDurationDaysCeil: z.number().int().nonnegative(),
+  reviewDecision: reviewDecisionSchema,
+  reviewedBySupervisorId: uuidSchema.nullable(),
+  reviewedAtUtc: isoDateTimeUtcSchema.nullable(),
+  progressState: projectMilestoneStateValueSchema,
+  latePenalty: submissionLatePenaltyDtoSchema.nullable(),
+  idempotentReplay: z.boolean(),
+});
+export type FormalSubmissionVersionDtoInput = z.infer<
+  typeof formalSubmissionVersionDtoSchema
+>;
