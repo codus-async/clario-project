@@ -37,6 +37,7 @@ import {
 import { parseBulkCohortImportCsv } from "./cohort-student-import.csv.js";
 import { appendCoordinatorAudit } from "./coordinator-audit.js";
 import {
+  assertCoordinatorCommand,
   assertCoordinatorScopeWritable,
   loadCoordinatorScope,
 } from "./coordinator-scope.js";
@@ -181,31 +182,6 @@ function matriculationInUse(): AppError {
     "matriculation_number",
     "A user with this matriculation number already exists in the institution.",
   );
-}
-
-/**
- * The tenant and appointment are the session's (BR-01/BR-03); the PEP-built
- * context must agree, otherwise the request is denied before any query.
- */
-function assertCoordinatorCommand(command: {
-  institutionId: string;
-  appointmentId: string;
-  tenantContext: {
-    institutionId: string | null;
-    isPlatformAdmin: boolean;
-    coordinatorAppointmentId: string | null;
-  };
-}): void {
-  if (
-    command.tenantContext.isPlatformAdmin ||
-    command.tenantContext.institutionId !== command.institutionId ||
-    command.tenantContext.coordinatorAppointmentId !== command.appointmentId
-  ) {
-    throw new AppError(
-      ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
-      "Coordinator routes operate on the session's own tenant and appointment scope only (BR-01, BR-03).",
-    );
-  }
 }
 
 /** Collects every diagnostic string a `P2002` may carry (F-13 precedent). */

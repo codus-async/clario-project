@@ -196,6 +196,31 @@ export function assertAcademicScopeWritable(input: {
   }
 }
 
+/**
+ * The tenant and appointment are the session's (BR-01/BR-03); the PEP-built
+ * context must agree with the command, otherwise the request is denied
+ * before any query. Shared by every coordinator service (Steps 1–6).
+ */
+export function assertCoordinatorCommand(command: {
+  institutionId: string;
+  appointmentId: string;
+  tenantContext: {
+    institutionId: string | null;
+    isPlatformAdmin: boolean;
+    coordinatorAppointmentId: string | null;
+  };
+}): void {
+  if (
+    command.tenantContext.isPlatformAdmin ||
+    command.tenantContext.institutionId !== command.institutionId ||
+    command.tenantContext.coordinatorAppointmentId !== command.appointmentId
+  ) {
+    throw scopeDenied(
+      "Coordinator routes operate on the session's own tenant and appointment scope only (BR-01, BR-03).",
+    );
+  }
+}
+
 /** Write guard for coordinator-scoped mutations (Steps 1–3, 5–6). */
 export function assertCoordinatorScopeWritable(scope: CoordinatorScope): void {
   assertAcademicScopeWritable(scope);

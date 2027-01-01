@@ -1,9 +1,13 @@
 import { z } from "zod";
 
 import {
+  academicEntityStatusSchema,
   projectArrangementSchema,
+  projectLifecycleStatusSchema,
+  projectTypeSchema,
   studentCohortStatusSchema,
   topicProposalStatusSchema,
+  userAccountStatusSchema,
 } from "./domain-enums.js";
 import {
   bulkUserImportCapacitySchema,
@@ -263,6 +267,121 @@ export const updateGroupSubmitterAuthorityRequestDtoSchema = z.object({
 });
 export type UpdateGroupSubmitterAuthorityRequestDtoInput = z.infer<
   typeof updateGroupSubmitterAuthorityRequestDtoSchema
+>;
+
+/**
+ * `POST /coordinator/allocations/individual` (FR-070/FR-071): allocate one
+ * registered, unallocated cohort student to an INDIVIDUAL project shell
+ * (allocate-first, decision 1). Scope comes from the appointment (BR-03).
+ */
+export const allocateIndividualProjectRequestDtoSchema = z.object({
+  studentRegistrationId: uuidSchema,
+});
+export type AllocateIndividualProjectRequestDtoInput = z.infer<
+  typeof allocateIndividualProjectRequestDtoSchema
+>;
+
+/** One allocated project shell (individual allocation result, FR-070). */
+export const projectAllocationDtoSchema = z.object({
+  projectId: uuidSchema,
+  institutionId: uuidSchema,
+  programmeId: uuidSchema,
+  academicSessionId: uuidSchema,
+  projectType: projectTypeSchema,
+  lifecycleStatus: projectLifecycleStatusSchema,
+  studentRegistrationId: uuidSchema,
+  arrangementType: projectArrangementSchema,
+  cohortStatus: studentCohortStatusSchema,
+});
+export type ProjectAllocationDtoInput = z.infer<
+  typeof projectAllocationDtoSchema
+>;
+
+/**
+ * One group member on the roster (FR-076): identity plus the designated
+ * submitter badge. Visible to members, the assigned supervisor and the
+ * coordinator of scope — never IA/PA (F-18).
+ */
+export const projectGroupMemberDtoSchema = z.object({
+  studentRegistrationId: uuidSchema,
+  studentUserId: uuidSchema,
+  fullName: z.string(),
+  email: z.string(),
+  matriculationNumber: z.string(),
+  studentAccountStatus: userAccountStatusSchema,
+  isDesignatedSubmitter: z.boolean(),
+  memberStatus: academicEntityStatusSchema,
+  joinedAtUtc: isoDateTimeUtcSchema,
+});
+export type ProjectGroupMemberDtoInput = z.infer<
+  typeof projectGroupMemberDtoSchema
+>;
+
+/**
+ * One project group with its active roster (FR-074–FR-078). Topic status
+ * and assigned-supervisor name are derived dashboard fields (FR-073);
+ * no topic content ever serialises here.
+ */
+export const projectGroupDtoSchema = z.object({
+  id: uuidSchema,
+  institutionId: uuidSchema,
+  programmeId: uuidSchema,
+  academicSessionId: uuidSchema,
+  projectId: uuidSchema,
+  groupCode: z.string(),
+  projectType: projectTypeSchema,
+  lifecycleStatus: projectLifecycleStatusSchema,
+  memberCount: z.number().int().nonnegative(),
+  designatedSubmitterRegistrationId: uuidSchema.nullable(),
+  topicStatus: topicProposalStatusSchema.nullable(),
+  assignedSupervisorName: z.string().nullable(),
+  members: z.array(projectGroupMemberDtoSchema),
+  createdAtUtc: isoDateTimeUtcSchema,
+  updatedAtUtc: isoDateTimeUtcSchema,
+});
+export type ProjectGroupDtoInput = z.infer<typeof projectGroupDtoSchema>;
+
+export const projectGroupListDtoSchema = z.object({
+  items: z.array(projectGroupDtoSchema),
+  ...cursorPaginationMetaSchema.shape,
+});
+export type ProjectGroupListDtoInput = z.infer<
+  typeof projectGroupListDtoSchema
+>;
+
+/**
+ * Membership adjustment (FR-077, OD-01, decision 7): audited Coordinator
+ * add/remove/transfer only before topic approval, mandatory justification
+ * (10–500 chars, mirroring the reassignment-reason bounds), never
+ * student-initiated. Removing or transferring the designated submitter
+ * requires naming a replacement from the remaining active members, so the
+ * group always retains exactly one submitter (decision 6, AC-F23-03).
+ */
+const membershipJustificationSchema = z.string().trim().min(10).max(500);
+
+export const addGroupMemberRequestDtoSchema = z.object({
+  studentRegistrationId: uuidSchema,
+  justification: membershipJustificationSchema,
+});
+export type AddGroupMemberRequestDtoInput = z.infer<
+  typeof addGroupMemberRequestDtoSchema
+>;
+
+export const removeGroupMemberRequestDtoSchema = z.object({
+  justification: membershipJustificationSchema,
+  replacementSubmitterRegistrationId: uuidSchema.optional(),
+});
+export type RemoveGroupMemberRequestDtoInput = z.infer<
+  typeof removeGroupMemberRequestDtoSchema
+>;
+
+export const transferGroupMemberRequestDtoSchema = z.object({
+  targetGroupId: uuidSchema,
+  justification: membershipJustificationSchema,
+  replacementSubmitterRegistrationId: uuidSchema.optional(),
+});
+export type TransferGroupMemberRequestDtoInput = z.infer<
+  typeof transferGroupMemberRequestDtoSchema
 >;
 
 /**
