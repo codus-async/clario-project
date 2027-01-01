@@ -5,11 +5,15 @@ import {
   AcademicSessionStatus,
   AssessmentSubmissionStatus,
   GuardianConsentStatus,
+  ProjectArrangement,
   ProjectLifecycleStatus,
   ProjectMilestoneState,
+  ProjectType,
   ResultApprovalStatus,
   RoleCode,
+  StudentCohortStatus,
   SubscriptionStatus,
+  SupervisionAssignmentStatus,
   SupervisorEligibilityStatus,
   TenantStatus,
   TopicProposalStatus,
@@ -59,4 +63,15 @@ export const academicSessionStatusSchema = z.enum(AcademicSessionStatus);
 
 export const supervisorEligibilityStatusSchema = z.enum(
   SupervisorEligibilityStatus,
+);
+
+// Slice 4 (F-19–F-24, F-27): cohort registration, allocation and supervision.
+export const studentCohortStatusSchema = z.enum(StudentCohortStatus);
+
+export const projectArrangementSchema = z.enum(ProjectArrangement);
+
+export const projectTypeSchema = z.enum(ProjectType);
+
+export const supervisionAssignmentStatusSchema = z.enum(
+  SupervisionAssignmentStatus,
 );

@@ -141,11 +141,38 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       basis: "subscription administration (FR-244)",
     },
 
+    // Slice 4 role surfaces (Modules C/D): confidential as a whole. The
+    // coordinator prefix carries cohort rosters (student PII) and topic
+    // monitoring; supervisor/student/examiner prefixes carry academic
+    // records. FR-057 limits IA visibility to F-09–F-16 metadata, and
+    // Slice 4 gives IA no project/cohort endpoint (approved decision 14),
+    // so no per-route non-confidential exception exists here.
+    {
+      prefix: "/api/v1/coordinator",
+      classification: "confidential",
+      basis: "coordinator cohort/allocation/topic surfaces (F-18, FR-056)",
+    },
+    {
+      prefix: "/api/v1/supervisor",
+      classification: "confidential",
+      basis: "supervisor academic surfaces (F-18, SEC-12)",
+    },
+    {
+      prefix: "/api/v1/student",
+      classification: "confidential",
+      basis: "student academic surfaces (F-18, SEC-11)",
+    },
+    {
+      prefix: "/api/v1/examiner",
+      classification: "confidential",
+      basis: "examiner academic surfaces (F-18, SEC-13)",
+    },
+
     // Confidential academic records inside the project tree (BR-25).
     {
       prefix: "/api/v1/projects/{id}/topic-proposals",
       classification: "confidential",
-      basis: "topic proposals (SEC-14)",
+      basis: "topic proposals incl. decision/alternative-response (SEC-14)",
     },
     {
       prefix: "/api/v1/projects/{id}/submissions",
@@ -232,6 +259,10 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
 
     // Project list + single-project metadata (FR-230 "metadata only").
     // LAST: this prefix would otherwise swallow every record route above.
+    // Serializer constraint (Slice 4 Step 0): nothing academic may ever be
+    // exposed through this rule — no approved_topic_title, topic status,
+    // feedback or grades. Per-project authorization additionally denies
+    // IA/PA roles on project routes (no IA project endpoint in Slice 4).
     {
       prefix: "/api/v1/projects",
       classification: "non_confidential",

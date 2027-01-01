@@ -1,3 +1,4 @@
+export * from "./coordinator-projects.js";
 export * from "./domain-enums.js";
 export * from "./files.js";
 export * from "./institution-assignments.js";

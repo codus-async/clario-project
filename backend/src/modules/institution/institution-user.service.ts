@@ -32,6 +32,11 @@ import {
   hashSingleUseToken,
 } from "../auth/auth.token.js";
 import type { InstitutionDependencies } from "./deps.js";
+import {
+  acquireInstitutionLifecycleLock,
+  institutionCapacityExceeded,
+  readInstitutionUserCapacity,
+} from "./institution-capacity.js";
 import { parseBulkImportCsv } from "./institution-user-import.csv.js";
 import type { InstitutionActor } from "./institution.types.js";
 import {
@@ -80,8 +85,8 @@ type Tx = Prisma.TransactionClient;
 /** Invitation lifetime, matching the F-01/F-05 invitations (FR-040). */
 const INVITATION_TTL_MS = 72 * 60 * 60 * 1000;
 
-/** MVP ceiling of users per institution (FR-039, SCA-02). */
-export const INSTITUTION_USER_CEILING = 5000;
+/** MVP ceiling of users per institution (FR-039, SCA-02); see institution-capacity.ts. */
+export { INSTITUTION_USER_CEILING } from "./institution-capacity.js";
 
 /** Reason recorded on sessions revoked by an F-13 deactivation (FR-043). */
 const DEACTIVATED_REVOKE_REASON = "INSTITUTIONAL_USER_DEACTIVATED";
@@ -353,7 +358,7 @@ export class InstitutionUserService {
     tx: Tx,
     institutionId: string,
   ): Promise<void> {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`clario:institution-users:${institutionId}`}))`;
+    await acquireInstitutionLifecycleLock(tx, institutionId);
   }
 
   /**
@@ -691,24 +696,12 @@ export class InstitutionUserService {
           // contracted maximum, never above the 5,000 ceiling; no
           // subscription row means the ceiling alone binds. Counted under
           // the lifecycle lock so concurrent creates cannot overshoot.
-          const subscription =
-            await tx.institutional_subscriptions.findUnique({
-              where: { institution_id: institutionId },
-              select: { contracted_max_users: true },
-            });
-          const limit = Math.min(
-            subscription?.contracted_max_users ?? INSTITUTION_USER_CEILING,
-            INSTITUTION_USER_CEILING,
+          const capacity = await readInstitutionUserCapacity(
+            tx,
+            institutionId,
           );
-          const countedUsers = await tx.users.count({
-            where: {
-              institution_id: institutionId,
-              account_status: {
-                in: [UserAccountStatus.ACTIVE, UserAccountStatus.INVITED],
-              },
-            },
-          });
-          if (countedUsers + 1 > limit) {
+          const { countedUsers, limit } = capacity;
+          if (institutionCapacityExceeded(capacity, 1)) {
             throw validationError(
               "capacity",
               `Institution user capacity reached: ${String(countedUsers)} of ${String(limit)} users (ACTIVE + INVITED). Creating another user would exceed the subscribed capacity or the 5,000 ceiling (FR-039).`,
@@ -1045,24 +1038,12 @@ export class InstitutionUserService {
           // single-create: ACTIVE + INVITED under the lifecycle lock against
           // the contracted maximum, capped at the 5,000 ceiling, binding
           // regardless of subscription status.
-          const subscription =
-            await tx.institutional_subscriptions.findUnique({
-              where: { institution_id: institutionId },
-              select: { contracted_max_users: true },
-            });
-          const limit = Math.min(
-            subscription?.contracted_max_users ?? INSTITUTION_USER_CEILING,
-            INSTITUTION_USER_CEILING,
+          const capacity = await readInstitutionUserCapacity(
+            tx,
+            institutionId,
           );
-          const countedUsers = await tx.users.count({
-            where: {
-              institution_id: institutionId,
-              account_status: {
-                in: [UserAccountStatus.ACTIVE, UserAccountStatus.INVITED],
-              },
-            },
-          });
-          if (countedUsers + parsed.totalRows > limit) {
+          const { countedUsers, limit } = capacity;
+          if (institutionCapacityExceeded(capacity, parsed.totalRows)) {
             errors.push({
               row: null,
               field: "capacity",

@@ -138,6 +138,12 @@ export function createPolicyEnforcementPoint(
       // Gate 3: MFA (SEC-06, FR-048, FR-222).
       evaluateMfa(context);
 
+      // Gate 4b: confidentiality (BR-25, SEC-14, SEC-15) runs before the
+      // scope binding so an IA/PA context hitting a confidential surface
+      // (e.g. /coordinator/*, Slice 4) is denied as
+      // CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED (FR-058) rather than as a
+      // coordinator-scope mismatch it could never satisfy.
+      evaluateConfidentiality(context, req.path, options);
       // Gate 4: tenant boundary + coordinator scope (BR-01, BR-03, SEC-09).
       const tenantContext = buildTenantContext({
         context,
@@ -150,8 +156,6 @@ export function createPolicyEnforcementPoint(
         ),
         options,
       });
-      // Gate 4b: confidentiality (BR-25, SEC-14, SEC-15).
-      evaluateConfidentiality(context, req.path, options);
       req.tenantContext = tenantContext;
 
       // Gate 5: subscription permission policy (F-70, FR-243–FR-245).

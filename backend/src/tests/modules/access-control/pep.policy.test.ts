@@ -1067,3 +1067,132 @@ describe("path classification", () => {
     expect(isCoordinatorPath("/api/v1/coordinators", OPTIONS)).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Slice 4 route classification (Step 0 enabler, F-18/BR-25)
+// ---------------------------------------------------------------------------
+
+describe("Slice 4 route classification (F-18, BR-25)", () => {
+  const slice4ConfidentialPaths = [
+    "/api/v1/coordinator/students",
+    "/api/v1/coordinator/students/bulk-import",
+    "/api/v1/coordinator/topic-proposals",
+    "/api/v1/coordinator/allocations/individual",
+    "/api/v1/coordinator/groups",
+    "/api/v1/coordinator/groups/123/submitter",
+    "/api/v1/coordinator/supervisors",
+    "/api/v1/coordinator/projects/assign-supervisor",
+    "/api/v1/coordinator/projects/123/reassign-supervisor",
+    "/api/v1/projects/123/topic-proposals",
+    "/api/v1/projects/123/topic-proposals/456/decision",
+    "/api/v1/projects/123/topic-proposals/456/alternative-response",
+    "/api/v1/supervisor/projects/123/assessments",
+    "/api/v1/student/projects/123/result-breakdown",
+    "/api/v1/examiner/projects/123/package",
+  ];
+
+  it("classifies every Slice 4 surface confidential", () => {
+    for (const path of slice4ConfidentialPaths) {
+      expect(classifyRouteConfidentiality(path, OPTIONS)).toBe(
+        "confidential",
+      );
+    }
+  });
+
+  it("blocks IA and PA contexts from every Slice 4 surface (FR-056/FR-058)", () => {
+    const admin = sessionContext({
+      assignedRoles: [RoleCode.INSTITUTIONAL_ADMIN],
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    const platformAdmin = sessionContext({
+      assignedRoles: [RoleCode.PLATFORM_ADMIN],
+      activeRole: RoleCode.PLATFORM_ADMIN,
+      institutionId: null,
+      mfaRequired: true,
+      mfaVerified: true,
+    });
+    for (const path of slice4ConfidentialPaths) {
+      expectDenial(
+        () => evaluateConfidentiality(admin, path, OPTIONS),
+        "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+      );
+      expectDenial(
+        () => evaluateConfidentiality(platformAdmin, path, OPTIONS),
+        "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+      );
+    }
+  });
+
+  it("blocks dual IA+Coordinator and IA+Supervisor accounts in any context", () => {
+    for (const assignedRoles of [
+      [RoleCode.INSTITUTIONAL_ADMIN, RoleCode.PROJECT_COORDINATOR],
+      [RoleCode.INSTITUTIONAL_ADMIN, RoleCode.PROJECT_SUPERVISOR],
+    ]) {
+      for (const activeRole of assignedRoles) {
+        const dual = sessionContext({
+          assignedRoles,
+          activeRole,
+          mfaRequired: true,
+          mfaVerified: true,
+        });
+        expectDenial(
+          () =>
+            evaluateConfidentiality(
+              dual,
+              "/api/v1/coordinator/students",
+              OPTIONS,
+            ),
+          "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+        );
+        expectDenial(
+          () =>
+            evaluateConfidentiality(
+              dual,
+              "/api/v1/projects/123/topic-proposals",
+              OPTIONS,
+            ),
+          "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+        );
+      }
+    }
+  });
+
+  it("never blocks the academic roles on Slice 4 surfaces", () => {
+    for (const role of [
+      RoleCode.PROJECT_COORDINATOR,
+      RoleCode.PROJECT_SUPERVISOR,
+      RoleCode.STUDENT,
+      RoleCode.PROJECT_EXAMINER,
+    ]) {
+      const context = sessionContext({
+        assignedRoles: [role],
+        activeRole: role,
+      });
+      for (const path of slice4ConfidentialPaths) {
+        expect(() =>
+          evaluateConfidentiality(context, path, OPTIONS),
+        ).not.toThrow();
+      }
+    }
+  });
+
+  it("keeps project metadata non-confidential but record routes confidential", () => {
+    // The /projects prefix rule must stay after every record rule: metadata
+    // is reachable by admins (FR-230) with the serializer constraint that
+    // no academic content is ever exposed through it.
+    expect(classifyRouteConfidentiality("/api/v1/projects", OPTIONS)).toBe(
+      "non_confidential",
+    );
+    expect(classifyRouteConfidentiality("/api/v1/projects/123", OPTIONS)).toBe(
+      "non_confidential",
+    );
+    expect(
+      classifyRouteConfidentiality(
+        "/api/v1/projects/123/topic-proposals",
+        OPTIONS,
+      ),
+    ).toBe("confidential");
+  });
+});
