@@ -21,6 +21,14 @@ import {
   updateGroupSubmitterBodySchema,
 } from "./schemas/allocation-groups.schemas.js";
 import {
+  listCoordinatorTopicProposalsQuerySchema,
+  listTopicProposalsQuerySchema,
+  submitTopicProposalBodySchema,
+  topicAlternativeResponseBodySchema,
+  topicDecisionBodySchema,
+  topicProposalParamsSchema,
+} from "./schemas/topic-proposals.schemas.js";
+import {
   bulkImportCohortStudentsQuerySchema,
   cohortStudentIdParamsSchema,
   listCohortStudentsQuerySchema,
@@ -54,8 +62,12 @@ import {
  * (`GET /projects/{project_id}/group`, FR-076, classified confidential);
  * supervisor assignment/reassignment (Steps 5–6) add theirs here.
  * Membership-adjustment endpoints are documented REST deviations
- * (FR-077/OD-01 specifies no endpoint). Unknown paths keep the existing
- * 404 behaviour.
+ * (FR-077/OD-01 specifies no endpoint). Step 4 adds topic proposals
+ * (F-20): submit/history/decision/alternative-response on the projects
+ * router (PEP-confidential, per-project relationship authorization,
+ * BR-08 submitter authority, BR-26 supervisor-only decisions) plus the
+ * coordinator monitoring list. Unknown paths keep the existing 404
+ * behaviour.
  */
 export function createCoordinatorRouter(
   controller: CoordinatorController,
@@ -129,6 +141,11 @@ export function createCoordinatorRouter(
     createBodyValidator(removeGroupMemberBodySchema),
     controller.removeGroupMember,
   );
+  router.get(
+    "/topic-proposals",
+    createQueryValidator(listCoordinatorTopicProposalsQuerySchema),
+    controller.listCoordinatorTopicProposals,
+  );
   router.post(
     "/groups/:group_id/members/:registration_id/transfer",
     createParamsValidator(groupMemberParamsSchema),
@@ -148,6 +165,30 @@ export function createProjectsRouter(
     "/:project_id/group",
     createParamsValidator(projectIdParamsSchema),
     controller.getProjectGroup,
+  );
+  router.post(
+    "/:project_id/topic-proposals",
+    createParamsValidator(projectIdParamsSchema),
+    createBodyValidator(submitTopicProposalBodySchema),
+    controller.submitTopicProposal,
+  );
+  router.get(
+    "/:project_id/topic-proposals",
+    createParamsValidator(projectIdParamsSchema),
+    createQueryValidator(listTopicProposalsQuerySchema),
+    controller.listTopicProposals,
+  );
+  router.post(
+    "/:project_id/topic-proposals/:proposal_id/decision",
+    createParamsValidator(topicProposalParamsSchema),
+    createBodyValidator(topicDecisionBodySchema),
+    controller.decideTopicProposal,
+  );
+  router.post(
+    "/:project_id/topic-proposals/:proposal_id/alternative-response",
+    createParamsValidator(topicProposalParamsSchema),
+    createBodyValidator(topicAlternativeResponseBodySchema),
+    controller.respondTopicAlternative,
   );
 
   return router;

@@ -160,6 +160,12 @@ export const topicProposalDtoSchema = z.object({
   alternativeTopicTitle: z.string().nullable(),
   alternativeTopicDescription: z.string().nullable(),
   alternativeTopicRationale: z.string().nullable(),
+  /**
+   * Non-blocking exact normalized-title match against another project in
+   * the same (Programme, Session) (decision 10). Computed at submission
+   * time; history reads report `false`.
+   */
+  duplicateTitleWarning: z.boolean(),
 });
 export type TopicProposalDtoInput = z.infer<typeof topicProposalDtoSchema>;
 
@@ -174,7 +180,9 @@ export type TopicProposalListDtoInput = z.infer<
 /**
  * `POST /projects/{project_id}/topic-proposals/{proposal_id}/decision`
  * (FR-066): APPROVE, REJECT (feedback 20–2,000 mandatory, AC-F20-03) or
- * SUGGEST_ALTERNATIVE (title/description/rationale mandatory).
+ * SUGGEST_ALTERNATIVE (title/description/rationale and feedback
+ * mandatory — a declined alternative becomes REJECTED, which the schema
+ * requires to carry feedback).
  */
 export const supervisorTopicDecisionRequestDtoSchema = z
   .object({
@@ -185,11 +193,16 @@ export const supervisorTopicDecisionRequestDtoSchema = z
     alternativeTopicRationale: z.string().trim().min(1).optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.decision === "REJECT" && value.supervisorFeedback === undefined) {
+    if (
+      (value.decision === "REJECT" ||
+        value.decision === "SUGGEST_ALTERNATIVE") &&
+      value.supervisorFeedback === undefined
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["supervisorFeedback"],
-        message: "supervisorFeedback is required when rejecting a topic proposal.",
+        message:
+          "supervisorFeedback is required when rejecting a topic proposal or suggesting an alternative (a declined alternative becomes REJECTED, which requires feedback).",
       });
     }
     if (value.decision === "SUGGEST_ALTERNATIVE") {
@@ -214,14 +227,75 @@ export type SupervisorTopicDecisionRequestDtoInput = z.infer<
 
 /**
  * `POST .../topic-proposals/{proposal_id}/alternative-response` (FR-068,
- * decision 8): ACCEPT creates a revised proposal from the alternative for
- * final supervisor sign-off; DECLINE rejects the proposal awaiting revision.
+ * decision 8): ACCEPT creates a revised proposal for final supervisor
+ * sign-off — never auto-approval. The alternative captures only
+ * title/description/rationale, so ACCEPT must carry the full revised
+ * proposal fields (problem statement, objectives, methodology, optional
+ * keywords; the title defaults to the alternative title when omitted).
+ * DECLINE rejects the proposal awaiting a revised submission and carries
+ * no proposal fields.
  */
-export const topicAlternativeResponseRequestDtoSchema = z.object({
-  response: z.enum(["ACCEPT", "DECLINE"]),
-});
+export const topicAlternativeResponseRequestDtoSchema = z
+  .object({
+    response: z.enum(["ACCEPT", "DECLINE"]),
+    proposedTitle: z.string().trim().min(10).max(300).optional(),
+    problemStatement: z.string().trim().min(50).max(3000).optional(),
+    objectives: z.string().trim().min(20).max(2000).optional(),
+    methodology: z.string().trim().min(1).optional(),
+    keywords: z.array(z.string().trim().min(1).max(50)).max(20).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.response === "ACCEPT") {
+      for (const field of [
+        "problemStatement",
+        "objectives",
+        "methodology",
+      ] as const) {
+        if (value[field] === undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: `${field} is required when accepting an alternative topic; the revised proposal needs final supervisor sign-off.`,
+          });
+        }
+      }
+    }
+  });
 export type TopicAlternativeResponseRequestDtoInput = z.infer<
   typeof topicAlternativeResponseRequestDtoSchema
+>;
+
+/**
+ * `GET /coordinator/topic-proposals` (FR-069): one scope project with its
+ * derived topic status for coordinator monitoring. `topicStatus` is null
+ * when no proposal exists yet (the FR-069 "No Topic Proposed" filter);
+ * no topic content ever serialises here (BR-26 read-only monitoring).
+ */
+export const coordinatorTopicMonitoringItemDtoSchema = z.object({
+  projectId: uuidSchema,
+  projectType: projectTypeSchema,
+  lifecycleStatus: projectLifecycleStatusSchema,
+  groupId: uuidSchema.nullable(),
+  groupCode: z.string().nullable(),
+  studentCount: z.number().int().nonnegative(),
+  designatedSubmitterFullName: z.string().nullable(),
+  designatedSubmitterMatriculationNumber: z.string().nullable(),
+  topicStatus: topicProposalStatusSchema.nullable(),
+  latestProposalId: uuidSchema.nullable(),
+  latestIterationNumber: z.number().int().positive().nullable(),
+  latestSubmittedAtUtc: isoDateTimeUtcSchema.nullable(),
+  assignedSupervisorName: z.string().nullable(),
+});
+export type CoordinatorTopicMonitoringItemDtoInput = z.infer<
+  typeof coordinatorTopicMonitoringItemDtoSchema
+>;
+
+export const coordinatorTopicMonitoringListDtoSchema = z.object({
+  items: z.array(coordinatorTopicMonitoringItemDtoSchema),
+  ...cursorPaginationMetaSchema.shape,
+});
+export type CoordinatorTopicMonitoringListDtoInput = z.infer<
+  typeof coordinatorTopicMonitoringListDtoSchema
 >;
 
 /**

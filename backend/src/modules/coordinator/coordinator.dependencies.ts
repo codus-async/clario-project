@@ -1,5 +1,6 @@
 import { AllocationGroupService } from "./allocation-group.service.js";
 import { CohortStudentService } from "./cohort-student.service.js";
+import { TopicProposalService } from "./topic-proposal.service.js";
 import { createCoordinatorController } from "./coordinator.controller.js";
 import { coordinatorDependencies } from "./deps.js";
 import {
@@ -10,7 +11,8 @@ import {
 /**
  * Production wiring for the Slice 4 coordinator module, mirroring the
  * institution module's composition root. Step 1 (F-19) constructs the
- * cohort service, Step 3 the allocation/group service; Steps 4–6 add
+ * cohort service, Step 3 the allocation/group service, Step 4 the
+ * topic-proposal service; Steps 5–6 add
  * theirs against the same dependencies.
  */
 export { coordinatorDependencies };
@@ -23,9 +25,14 @@ export const allocationGroupService = new AllocationGroupService({
   dependencies: coordinatorDependencies,
 });
 
+export const topicProposalService = new TopicProposalService({
+  dependencies: coordinatorDependencies,
+});
+
 const coordinatorController = createCoordinatorController({
   cohortStudentService,
   allocationGroupService,
+  topicProposalService,
 });
 
 export const coordinatorRouter =

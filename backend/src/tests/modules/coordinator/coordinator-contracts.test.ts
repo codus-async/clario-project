@@ -136,10 +136,34 @@ describe("Slice 4 shared DTO schemas", () => {
         alternativeTopicDescription: "Description",
         alternativeTopicRationale: "Rationale",
       }).success,
+      // Feedback is mandatory too: a declined alternative becomes REJECTED.
+    ).toBe(false);
+    expect(
+      supervisorTopicDecisionRequestDtoSchema.safeParse({
+        decision: "SUGGEST_ALTERNATIVE",
+        supervisorFeedback: "x".repeat(20),
+        alternativeTopicTitle: "A sufficiently long alternative",
+        alternativeTopicDescription: "Description",
+        alternativeTopicRationale: "Rationale",
+      }).success,
+    ).toBe(true);
+    // OD-02: ACCEPT carries the revised proposal for final sign-off.
+    expect(
+      topicAlternativeResponseRequestDtoSchema.safeParse({
+        response: "ACCEPT",
+      }).success,
+    ).toBe(false);
+    expect(
+      topicAlternativeResponseRequestDtoSchema.safeParse({
+        response: "ACCEPT",
+        problemStatement: "x".repeat(50),
+        objectives: "y".repeat(20),
+        methodology: "Iterative prototyping.",
+      }).success,
     ).toBe(true);
     expect(
-      topicAlternativeResponseRequestDtoSchema.parse({ response: "ACCEPT" }),
-    ).toEqual({ response: "ACCEPT" });
+      topicAlternativeResponseRequestDtoSchema.parse({ response: "DECLINE" }),
+    ).toEqual({ response: "DECLINE" });
   });
 
   it("requires at least two members and exactly one submitter who is a member (decision 6)", () => {
