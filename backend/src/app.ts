@@ -20,6 +20,7 @@ import {
   coordinatorRouter,
   projectsRouter,
 } from "./modules/coordinator/coordinator.dependencies.js";
+import { documentsRouter } from "./modules/workspace/workspace.dependencies.js";
 
 export function createApp(): Express {
   const app = express();
@@ -62,6 +63,10 @@ export function createApp(): Express {
   // (IA/PA denied) on these prefixes; Steps 1–6 add the routes.
   app.use("/api/v1/coordinator", coordinatorRouter);
   app.use("/api/v1/projects", projectsRouter);
+  // Slice 5 Step 0 (F-76–F-78): authorised document download only.
+  // PEP-confidential (IA/PA denied, BR-25); the service re-checks
+  // per-project relationship on every request (F-77, decision 5/6).
+  app.use("/api/v1/documents", documentsRouter);
 
   app.use(errorHandler);
 

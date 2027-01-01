@@ -1,0 +1,81 @@
+import { env } from "../../config/env.js";
+import { appendAuditRecord } from "../../infrastructure/audit/audit-writer.js";
+import { withTenantTransaction } from "../../infrastructure/database/tenant-transaction.js";
+import { LocalFsStorageAdapter } from "../../infrastructure/storage/local-fs-storage.js";
+import {
+  BypassMalwareScanner,
+  ClamdMalwareScanner,
+  type MalwareScanner,
+} from "../../infrastructure/storage/malware-scanner.js";
+import { S3StorageAdapter } from "../../infrastructure/storage/s3-storage.js";
+import type { ObjectStorageAdapter } from "../../infrastructure/storage/storage.types.js";
+import {
+  DocumentService,
+  type WorkspaceDependencies,
+} from "./document.service.js";
+import { createWorkspaceController } from "./workspace.controller.js";
+import { createDocumentsRouter } from "./workspace.routes.js";
+
+/**
+ * Composition root for the Slice 5 workspace module. Storage driver
+ * and malware scanner are selected from validated env config:
+ * production config already refuses the local driver and the scan
+ * bypass, so this wiring can never silently downgrade (decision 3).
+ */
+export function createStorageAdapter(): ObjectStorageAdapter {
+  if (env.STORAGE_DRIVER === "s3") {
+    return new S3StorageAdapter({
+      bucket: env.STORAGE_BUCKET,
+      region: env.STORAGE_S3_REGION,
+      // Env superRefine guarantees both when the s3 driver is selected.
+      accessKeyId: env.STORAGE_S3_ACCESS_KEY_ID ?? "",
+      secretAccessKey: env.STORAGE_S3_SECRET_ACCESS_KEY ?? "",
+      ...(env.STORAGE_S3_SESSION_TOKEN !== undefined
+        ? { sessionToken: env.STORAGE_S3_SESSION_TOKEN }
+        : {}),
+      ...(env.STORAGE_S3_ENDPOINT !== undefined
+        ? { endpoint: env.STORAGE_S3_ENDPOINT }
+        : {}),
+      encryptionKeyRef: env.STORAGE_ENCRYPTION_KEY_REF,
+    });
+  }
+  return new LocalFsStorageAdapter({
+    root: env.STORAGE_LOCAL_ROOT,
+    bucket: env.STORAGE_BUCKET,
+    encryptionKeyRef: env.STORAGE_ENCRYPTION_KEY_REF,
+  });
+}
+
+export function createMalwareScanner(): MalwareScanner {
+  if (env.MALWARE_SCAN_MODE === "clamd") {
+    return new ClamdMalwareScanner({
+      host: env.CLAMD_HOST,
+      port: env.CLAMD_PORT,
+      timeoutMs: env.CLAMD_TIMEOUT_MS,
+    });
+  }
+  return new BypassMalwareScanner();
+}
+
+export function createWorkspaceDependencies(
+  overrides: Partial<WorkspaceDependencies> = {},
+): WorkspaceDependencies {
+  const defaults: WorkspaceDependencies = {
+    runInTenantTransaction: withTenantTransaction,
+    auditWriter: { appendAuditRecord },
+    storage: createStorageAdapter(),
+    malwareScanner: createMalwareScanner(),
+  };
+  return { ...defaults, ...overrides };
+}
+
+export const workspaceDependencies: WorkspaceDependencies =
+  createWorkspaceDependencies();
+
+export const documentService = new DocumentService({
+  dependencies: workspaceDependencies,
+});
+
+const workspaceController = createWorkspaceController({ documentService });
+
+export const documentsRouter = createDocumentsRouter(workspaceController);

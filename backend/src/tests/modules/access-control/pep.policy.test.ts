@@ -1053,7 +1053,8 @@ describe("F-18 route classification sweep (every mounted route)", () => {
     // unknown record route non-confidential for IA/PA. Depth-capped:
     // deeper paths are unclassified and deny admin contexts.
     for (const path of [
-      `/api/v1/projects/${ID}/workspace`,
+      // (Slice 5 Step 0 classified /workspace explicitly confidential;
+      // it is pinned in the Slice 5 describe below.)
       `/api/v1/projects/${ID}/supervision-history`,
       `/api/v1/projects/${ID}/anything/at/all`,
     ]) {
@@ -1071,7 +1072,7 @@ describe("F-18 route classification sweep (every mounted route)", () => {
       () =>
         evaluateConfidentiality(
           ia,
-          `/api/v1/projects/${ID}/workspace`,
+          `/api/v1/projects/${ID}/supervision-history`,
           OPTIONS,
         ),
       "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
@@ -1412,5 +1413,95 @@ describe("Slice 4 route classification (F-18, BR-25)", () => {
         OPTIONS,
       ),
     ).toBe("confidential");
+  });
+});
+
+describe("Slice 5 route classification (F-18, BR-25, Step 0 pins)", () => {
+  const slice5ConfidentialPaths = [
+    "/api/v1/projects/123/workspace",
+    "/api/v1/projects/123/uploads",
+    "/api/v1/projects/123/extensions",
+    "/api/v1/projects/123/extensions/456/supervisor-recommendation",
+    "/api/v1/groups/123/shared-documents",
+    "/api/v1/groups/123/shared-documents/456/revisions",
+    "/api/v1/documents/123/download",
+    "/api/v1/supervisor/dashboard",
+    "/api/v1/supervisor/dashboard/projects",
+    "/api/v1/coordinator/milestones",
+    "/api/v1/coordinator/milestones/123",
+    "/api/v1/coordinator/progress-monitoring",
+    "/api/v1/coordinator/extensions",
+    "/api/v1/coordinator/extensions/123/decision",
+    "/api/v1/coordinator/late-penalty-policy",
+    "/api/v1/coordinator/late-penalties/123/override",
+    "/api/v1/projects/123/milestones/456/submissions",
+    "/api/v1/projects/123/submissions/456/review",
+    "/api/v1/projects/123/submissions/456/discussions",
+  ];
+
+  it("classifies every Slice 5 surface confidential", () => {
+    for (const path of slice5ConfidentialPaths) {
+      expect(classifyRouteConfidentiality(path, OPTIONS), path).toBe(
+        "confidential",
+      );
+    }
+  });
+
+  it("blocks IA, PA and dual-role admin contexts (FR-056, BR-25)", () => {
+    const contexts = [
+      sessionContext({
+        assignedRoles: [RoleCode.INSTITUTIONAL_ADMIN],
+        activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+        mfaRequired: true,
+        mfaVerified: true,
+      }),
+      sessionContext({
+        assignedRoles: [RoleCode.PLATFORM_ADMIN],
+        activeRole: RoleCode.PLATFORM_ADMIN,
+        institutionId: null,
+        mfaRequired: true,
+        mfaVerified: true,
+      }),
+      sessionContext({
+        assignedRoles: [
+          RoleCode.INSTITUTIONAL_ADMIN,
+          RoleCode.PROJECT_SUPERVISOR,
+        ],
+        activeRole: RoleCode.PROJECT_SUPERVISOR,
+        mfaRequired: true,
+        mfaVerified: true,
+      }),
+    ];
+    for (const context of contexts) {
+      for (const path of slice5ConfidentialPaths) {
+        expect(
+          () => evaluateConfidentiality(context, path, OPTIONS),
+          path,
+        ).toThrowError(
+          expect.objectContaining({
+            code: "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+          }),
+        );
+      }
+    }
+  });
+
+  it("never blocks academic roles on Slice 5 surfaces", () => {
+    for (const role of [
+      RoleCode.PROJECT_COORDINATOR,
+      RoleCode.PROJECT_SUPERVISOR,
+      RoleCode.STUDENT,
+      RoleCode.PROJECT_EXAMINER,
+    ]) {
+      const context = sessionContext({
+        assignedRoles: [role],
+        activeRole: role,
+      });
+      for (const path of slice5ConfidentialPaths) {
+        expect(() =>
+          evaluateConfidentiality(context, path, OPTIONS),
+        ).not.toThrow();
+      }
+    }
   });
 });

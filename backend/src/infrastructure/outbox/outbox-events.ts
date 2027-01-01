@@ -94,3 +94,51 @@ export const SUPERVISOR_ASSIGNMENT_NOTIFICATION_EVENT =
 /** Supervisor reassignment: notify new + former + student/group (F-27, FR-085). */
 export const SUPERVISOR_REASSIGNMENT_NOTIFICATION_EVENT =
   "SUPERVISOR_REASSIGNMENT_NOTIFICATION";
+
+/**
+ * Slice 5 workspace/submission/deadline notifications (Modules E–H),
+ * registered in Step 0 ahead of their producers (Steps 1–8) so the
+ * relay never meets an unknown type. Payloads carry summary context
+ * plus a deep link only — never document, feedback or discussion
+ * content (FR-248). Email-only (decision 19); in-app (F-72) deferred.
+ */
+
+/** Milestone deadline set/changed: notify students + supervisors (FR-097). */
+export const MILESTONE_DEADLINE_NOTIFICATION_EVENT =
+  "MILESTONE_DEADLINE_NOTIFICATION";
+
+/** Formal submission received: notify assigned supervisor (FR-105). */
+export const SUBMISSION_RECEIVED_NOTIFICATION_EVENT =
+  "SUBMISSION_RECEIVED_NOTIFICATION";
+
+/** Supervisor review decision: notify student/group (FR-110, F-75). */
+export const SUBMISSION_REVIEW_DECISION_NOTIFICATION_EVENT =
+  "SUBMISSION_REVIEW_DECISION_NOTIFICATION";
+
+/** Feedback/discussion posted: notify counterpart (FR-115). */
+export const DISCUSSION_ENTRY_NOTIFICATION_EVENT =
+  "DISCUSSION_ENTRY_NOTIFICATION";
+
+/** Extension requested: notify assigned supervisor (FR-141). */
+export const EXTENSION_REQUESTED_NOTIFICATION_EVENT =
+  "EXTENSION_REQUESTED_NOTIFICATION";
+
+/** Extension recommended/declined: notify coordinator/student (FR-142). */
+export const EXTENSION_RECOMMENDATION_NOTIFICATION_EVENT =
+  "EXTENSION_RECOMMENDATION_NOTIFICATION";
+
+/** Extension decided: notify student/group + supervisor (FR-143). */
+export const EXTENSION_DECISION_NOTIFICATION_EVENT =
+  "EXTENSION_DECISION_NOTIFICATION";
+
+/** Deadline reminder 7d/3d/24h: notify student/group + supervisor (FR-134). */
+export const DEADLINE_REMINDER_NOTIFICATION_EVENT =
+  "DEADLINE_REMINDER_NOTIFICATION";
+
+/** Overdue alert: notify supervisor + coordinator + student (FR-137). */
+export const OVERDUE_ALERT_NOTIFICATION_EVENT =
+  "OVERDUE_ALERT_NOTIFICATION";
+
+/** Late-penalty override: notify student/group (FR-150). */
+export const LATE_PENALTY_OVERRIDE_NOTIFICATION_EVENT =
+  "LATE_PENALTY_OVERRIDE_NOTIFICATION";

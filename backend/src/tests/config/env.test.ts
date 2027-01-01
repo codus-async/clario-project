@@ -163,6 +163,11 @@ describe("EnvironmentSchema", () => {
       EMAIL_TRANSPORT: "ses",
       OUTBOX_PAYLOAD_ENCRYPTION_KEY:
         "8J3vQ0hZ6dYl0m1kQ2wE5rT7yU9iO4pA6sD8fG0hJ2k=",
+      // Slice 5 Step 0: production storage + scanning are mandatory.
+      STORAGE_DRIVER: "s3",
+      STORAGE_S3_ACCESS_KEY_ID: "key",
+      STORAGE_S3_SECRET_ACCESS_KEY: "secret",
+      MALWARE_SCAN_MODE: "clamd",
     });
 
     expect(result.success).toBe(true);

@@ -33,6 +33,8 @@ export interface ScopedAuditInput {
   resultingState?: Record<string, AuditStateSnapshot>;
   justificationReason?: string | null;
   isConfidentialAcademicPayload?: boolean;
+  /** Defaults to SUCCESS; denied-attempt audits (FR-268) pass DENIED. */
+  outcome?: "SUCCESS" | "DENIED" | "FAILED";
 }
 
 export async function appendScopedAudit(
@@ -60,7 +62,7 @@ export async function appendScopedAudit(
       ? { resultingState: input.resultingState }
       : {}),
     justificationReason: input.justificationReason ?? null,
-    outcome: "SUCCESS",
+    outcome: input.outcome ?? "SUCCESS",
   });
 }
 
