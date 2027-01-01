@@ -1,6 +1,7 @@
 import type {
   ProjectArrangement,
   StudentCohortStatus,
+  SupervisorEligibilityStatus,
   UserAccountStatus,
 } from "@clario/shared-contracts";
 
@@ -48,6 +49,8 @@ export interface CohortStudentWire {
   group_code: string | null;
   is_designated_submitter: boolean;
   assigned_supervisor_name: string | null;
+  /** FR-055 flag for F-27; null when unassigned. */
+  assigned_supervisor_eligibility_status: SupervisorEligibilityStatus | null;
   registered_by_coordinator_id: string;
   created_at: string;
   updated_at: string;
@@ -102,6 +105,7 @@ export interface CohortStudentDerived {
   groupCode: string | null;
   isDesignatedSubmitter: boolean;
   assignedSupervisorName: string | null;
+  assignedSupervisorEligibilityStatus: SupervisorEligibilityStatus | null;
 }
 
 export function serializeCohortStudent(
@@ -125,6 +129,8 @@ export function serializeCohortStudent(
     group_code: derived.groupCode,
     is_designated_submitter: derived.isDesignatedSubmitter,
     assigned_supervisor_name: derived.assignedSupervisorName,
+    assigned_supervisor_eligibility_status:
+      derived.assignedSupervisorEligibilityStatus,
     registered_by_coordinator_id: row.registered_by_coordinator_id,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),

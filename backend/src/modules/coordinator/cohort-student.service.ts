@@ -5,6 +5,7 @@ import {
   RoleCode,
   StudentCohortStatus,
   UserAccountStatus,
+  type SupervisorEligibilityStatus,
   type BulkUserImportRowError,
 } from "@clario/shared-contracts";
 
@@ -423,8 +424,40 @@ export class CohortStudentService {
               project_id: { in: projectIds },
               assignment_status: "ACTIVE",
             },
-            select: { project_id: true, supervisor_user_id: true },
+            select: {
+              project_id: true,
+              supervisor_user_id: true,
+              supervisor_record_id: true,
+            },
           });
+    const supervisorRecords =
+      assignments.length === 0
+        ? []
+        : await tx.supervisor_records.findMany({
+            where: {
+              institution_id: institutionId,
+              id: {
+                in: [
+                  ...new Set(
+                    assignments.map((row) => row.supervisor_record_id),
+                  ),
+                ],
+              },
+            },
+            select: { id: true, eligibility_status: true },
+          });
+    const eligibilityByRecord = new Map(
+      supervisorRecords.map((row) => [
+        row.id,
+        row.eligibility_status as SupervisorEligibilityStatus,
+      ]),
+    );
+    const supervisorEligibilityByProject = new Map(
+      assignments.map((row) => [
+        row.project_id,
+        eligibilityByRecord.get(row.supervisor_record_id) ?? null,
+      ]),
+    );
     const supervisorIds = [
       ...new Set(assignments.map((row) => row.supervisor_user_id)),
     ];
@@ -462,6 +495,10 @@ export class CohortStudentService {
           row.project_id === null
             ? null
             : (supervisorNameByProject.get(row.project_id) ?? null),
+        assignedSupervisorEligibilityStatus:
+          row.project_id === null
+            ? null
+            : (supervisorEligibilityByProject.get(row.project_id) ?? null),
       };
       return serializeCohortStudent(row, derived);
     });

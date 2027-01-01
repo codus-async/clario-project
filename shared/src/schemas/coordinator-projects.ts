@@ -6,6 +6,7 @@ import {
   projectLifecycleStatusSchema,
   projectTypeSchema,
   studentCohortStatusSchema,
+  supervisorEligibilityStatusSchema,
   topicProposalStatusSchema,
   userAccountStatusSchema,
 } from "./domain-enums.js";
@@ -55,6 +56,13 @@ export const studentCohortRegistrationDtoSchema = z.object({
   groupCode: z.string().nullable(),
   isDesignatedSubmitter: z.boolean(),
   assignedSupervisorName: z.string().nullable(),
+  /**
+   * FR-055 flag: current eligibility of the assigned supervisor, so the
+   * coordinator can spot UNAVAILABLE_ON_LEAVE/INACTIVE assignments and
+   * trigger F-27. Null when no supervisor is assigned.
+   */
+  assignedSupervisorEligibilityStatus:
+    supervisorEligibilityStatusSchema.nullable(),
 });
 export type StudentCohortRegistrationDtoInput = z.infer<
   typeof studentCohortRegistrationDtoSchema
@@ -285,6 +293,13 @@ export const coordinatorTopicMonitoringItemDtoSchema = z.object({
   latestIterationNumber: z.number().int().positive().nullable(),
   latestSubmittedAtUtc: isoDateTimeUtcSchema.nullable(),
   assignedSupervisorName: z.string().nullable(),
+  /**
+   * FR-055 flag: current eligibility of the assigned supervisor, so the
+   * coordinator can spot UNAVAILABLE_ON_LEAVE/INACTIVE assignments and
+   * trigger F-27. Null when no supervisor is assigned.
+   */
+  assignedSupervisorEligibilityStatus:
+    supervisorEligibilityStatusSchema.nullable(),
 });
 export type CoordinatorTopicMonitoringItemDtoInput = z.infer<
   typeof coordinatorTopicMonitoringItemDtoSchema
@@ -409,6 +424,13 @@ export const projectGroupDtoSchema = z.object({
   designatedSubmitterRegistrationId: uuidSchema.nullable(),
   topicStatus: topicProposalStatusSchema.nullable(),
   assignedSupervisorName: z.string().nullable(),
+  /**
+   * FR-055 flag: current eligibility of the assigned supervisor, so the
+   * coordinator can spot UNAVAILABLE_ON_LEAVE/INACTIVE assignments and
+   * trigger F-27. Null when no supervisor is assigned.
+   */
+  assignedSupervisorEligibilityStatus:
+    supervisorEligibilityStatusSchema.nullable(),
   members: z.array(projectGroupMemberDtoSchema),
   createdAtUtc: isoDateTimeUtcSchema,
   updatedAtUtc: isoDateTimeUtcSchema,
@@ -465,7 +487,7 @@ export type TransferGroupMemberRequestDtoInput = z.infer<
  */
 export const assignSupervisorRequestDtoSchema = z
   .object({
-    projectIds: z.array(uuidSchema).min(1),
+    projectIds: z.array(uuidSchema).min(1).max(1000),
     supervisorRecordId: uuidSchema,
   })
   .superRefine((value, ctx) => {
@@ -479,6 +501,64 @@ export const assignSupervisorRequestDtoSchema = z
   });
 export type AssignSupervisorRequestDtoInput = z.infer<
   typeof assignSupervisorRequestDtoSchema
+>;
+
+
+/**
+ * `GET /coordinator/supervisors` (F-24 selector + F-25-lite, decision 2):
+ * only assignable supervisors — AVAILABLE eligibility (AC-F16-02), ACTIVE
+ * account, active PROJECT_SUPERVISOR role — with the derived read-only
+ * workload count. No F-26 limit is enforced (OD-04) and no FR-053
+ * permitted-programme/department gate exists (decision 3, deferred):
+ * any AVAILABLE supervisor in the institution is selectable. Email and
+ * institutional ID are not serialised to coordinators (minimisation).
+ */
+export const coordinatorSupervisorSelectorItemDtoSchema = z.object({
+  supervisorRecordId: uuidSchema,
+  supervisorUserId: uuidSchema,
+  fullName: z.string(),
+  academicTitle: z.string(),
+  primaryDepartmentId: uuidSchema,
+  primaryDepartmentName: z.string(),
+  specializationTags: z.array(z.string()),
+  eligibilityStatus: supervisorEligibilityStatusSchema,
+  activeAssignedProjectsCount: z.number().int().nonnegative(),
+});
+export type CoordinatorSupervisorSelectorItemDtoInput = z.infer<
+  typeof coordinatorSupervisorSelectorItemDtoSchema
+>;
+
+export const coordinatorSupervisorSelectorListDtoSchema = z.object({
+  items: z.array(coordinatorSupervisorSelectorItemDtoSchema),
+  ...cursorPaginationMetaSchema.shape,
+});
+export type CoordinatorSupervisorSelectorListDtoInput = z.infer<
+  typeof coordinatorSupervisorSelectorListDtoSchema
+>;
+
+/** One completed F-24 assignment (FR-081–FR-083). */
+export const supervisorAssignmentDtoSchema = z.object({
+  projectId: uuidSchema,
+  projectType: projectTypeSchema,
+  supervisorRecordId: uuidSchema,
+  supervisorUserId: uuidSchema,
+  supervisorFullName: z.string(),
+  topicProposalId: uuidSchema,
+  topicStatus: topicProposalStatusSchema,
+  assignedAtUtc: isoDateTimeUtcSchema,
+  /** Supervisor's institution-wide ACTIVE count after this batch. */
+  activeAssignedProjectsCount: z.number().int().nonnegative(),
+});
+export type SupervisorAssignmentDtoInput = z.infer<
+  typeof supervisorAssignmentDtoSchema
+>;
+
+export const assignSupervisorResultDtoSchema = z.object({
+  assignments: z.array(supervisorAssignmentDtoSchema),
+  assignedCount: z.number().int().nonnegative(),
+});
+export type AssignSupervisorResultDtoInput = z.infer<
+  typeof assignSupervisorResultDtoSchema
 >;
 
 /**

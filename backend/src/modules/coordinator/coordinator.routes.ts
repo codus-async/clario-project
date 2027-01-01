@@ -29,6 +29,10 @@ import {
   topicProposalParamsSchema,
 } from "./schemas/topic-proposals.schemas.js";
 import {
+  assignSupervisorBodySchema,
+  listCoordinatorSupervisorsQuerySchema,
+} from "./schemas/supervisor-assignment.schemas.js";
+import {
   bulkImportCohortStudentsQuerySchema,
   cohortStudentIdParamsSchema,
   listCohortStudentsQuerySchema,
@@ -66,7 +70,12 @@ import {
  * (F-20): submit/history/decision/alternative-response on the projects
  * router (PEP-confidential, per-project relationship authorization,
  * BR-08 submitter authority, BR-26 supervisor-only decisions) plus the
- * coordinator monitoring list. Unknown paths keep the existing 404
+ * coordinator monitoring list. Step 5 adds supervisor assignment
+ * (F-24): `GET /coordinator/supervisors` selector with F-25-lite
+ * workload counts and `POST /coordinator/projects/assign-supervisor`
+ * (single + bulk, all-or-nothing) — both under the confidential
+ * coordinator prefix, so IA/PA are denied before any handler.
+ * Unknown paths keep the existing 404
  * behaviour.
  */
 export function createCoordinatorRouter(
@@ -145,6 +154,16 @@ export function createCoordinatorRouter(
     "/topic-proposals",
     createQueryValidator(listCoordinatorTopicProposalsQuerySchema),
     controller.listCoordinatorTopicProposals,
+  );
+  router.get(
+    "/supervisors",
+    createQueryValidator(listCoordinatorSupervisorsQuerySchema),
+    controller.listSupervisors,
+  );
+  router.post(
+    "/projects/assign-supervisor",
+    createBodyValidator(assignSupervisorBodySchema),
+    controller.assignSupervisor,
   );
   router.post(
     "/groups/:group_id/members/:registration_id/transfer",

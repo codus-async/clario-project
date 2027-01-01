@@ -72,6 +72,7 @@ describe("Slice 4 shared DTO schemas", () => {
       groupCode: null,
       isDesignatedSubmitter: false,
       assignedSupervisorName: null,
+      assignedSupervisorEligibilityStatus: null,
     });
     expect(dto.cohortStatus).toBe("REGISTERED_AWAITING_TOPIC");
   });

@@ -4,6 +4,7 @@ import type {
   ProjectLifecycleStatus,
   ProjectType,
   StudentCohortStatus,
+  SupervisorEligibilityStatus,
   TopicProposalStatus,
   UserAccountStatus,
 } from "@clario/shared-contracts";
@@ -56,6 +57,8 @@ export interface ProjectGroupWire {
   designated_submitter_registration_id: string | null;
   topic_status: TopicProposalStatus | null;
   assigned_supervisor_name: string | null;
+  /** FR-055 flag for F-27; null when unassigned. */
+  assigned_supervisor_eligibility_status: SupervisorEligibilityStatus | null;
   members: ProjectGroupMemberWire[];
   created_at: string;
   updated_at: string;
@@ -85,6 +88,7 @@ export interface ProjectGroupDerived {
   lifecycleStatus: ProjectLifecycleStatus;
   topicStatus: TopicProposalStatus | null;
   assignedSupervisorName: string | null;
+  assignedSupervisorEligibilityStatus: SupervisorEligibilityStatus | null;
   members: ProjectGroupMemberWire[];
 }
 
@@ -109,6 +113,8 @@ export function serializeProjectGroup(
       submitter?.student_registration_id ?? null,
     topic_status: derived.topicStatus,
     assigned_supervisor_name: derived.assignedSupervisorName,
+    assigned_supervisor_eligibility_status:
+      derived.assignedSupervisorEligibilityStatus,
     members: derived.members,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
