@@ -50,6 +50,8 @@ import type {
   ListInstitutionUsersCommand,
   ListInstitutionUsersResult,
   RecoveryAssistCommand,
+  ReplaceInstitutionUserRolesCommand,
+  ReplaceInstitutionUserRolesResult,
   RecoveryAssistResult,
   UpdateInstitutionUserCommand,
   UpdateInstitutionUserResult,
@@ -83,6 +85,13 @@ export const INSTITUTION_USER_CEILING = 5000;
 
 /** Reason recorded on sessions revoked by an F-13 deactivation (FR-043). */
 const DEACTIVATED_REVOKE_REASON = "INSTITUTIONAL_USER_DEACTIVATED";
+
+/**
+ * Reason recorded on sessions revoked by an F-14 role change (FR-227);
+ * matches the auth module's role-revocation reason so both paths read the
+ * same in `user_sessions`.
+ */
+const ROLE_REVOKED_REASON = "ROLE_REVOKED";
 
 const USER_SELECT = {
   id: true,
@@ -1406,6 +1415,290 @@ export class InstitutionUserService {
   }
 
   // -------------------------------------------------------------------------
+  // Role replacement (F-14, FR-045–FR-048, AC-F14-01…03)
+  // -------------------------------------------------------------------------
+
+  /**
+   * `PUT /institution/users/{id}/roles` — full replacement of the target's
+   * institutional role set. The desired set arrives validated (non-empty,
+   * institutional roles only, STUDENT exclusivity); assign/revoke are the
+   * diff against the ACTIVE assignments. Revocation archives the assignment
+   * row, re-assignment reactivates it — history is never deleted.
+   *
+   * Everything runs under the lifecycle lock, so concurrent demotions
+   * serialize and the last-active-IA guard cannot be raced; the actor's own
+   * IA assignment is re-checked inside the lock, so an admin demoted by a
+   * concurrent request cannot still mutate roles. `INVITED` users may be
+   * re-roled (correcting initial roles before activation); `DEACTIVATED`
+   * users may not (history preserved, no reactivation endpoint yet).
+   *
+   * Session effect (FR-227): any removal, or granting an MFA-mandatory role
+   * (FR-048), revokes the target's DB sessions in-transaction and drops the
+   * Redis copies after commit — a revoked role loses access immediately,
+   * and a newly granted IA/Coordinator must re-authenticate through the MFA
+   * gate (a pre-grant academic session must not survive an IA grant, BR-25).
+   * Pure additions of non-mandatory roles are picked up at next login
+   * (existing F-65 behaviour) and cannot be exercised before then. An
+   * unchanged set is a no-op: no audit record, no session revocation.
+   * `mfa_required` is sticky: granting IA/Coordinator sets it, revoking
+   * never clears it (approved Slice 3 default).
+   */
+  async updateUserRoles(
+    command: ReplaceInstitutionUserRolesCommand,
+  ): Promise<ReplaceInstitutionUserRolesResult> {
+    assertTenantScope(command);
+    const { institutionId, actor, userId, body } = command;
+    const desiredRoles = [...body.roles].sort(
+      (a, b) => ROLE_ORDER.indexOf(a) - ROLE_ORDER.indexOf(b),
+    );
+
+    const { wire, revokedSessionIds } =
+      await this.deps.runInTenantTransaction(
+        command.tenantContext,
+        async (tx) => {
+          await this.acquireLifecycleLock(tx, institutionId);
+
+          // The PEP checked the actor's session at request start; re-check
+          // the assignment under the lock so a concurrent demotion of the
+          // actor takes effect before this mutation, not after it.
+          const actorAssignment =
+            await tx.user_role_assignments.findFirst({
+              where: {
+                institution_id: institutionId,
+                user_id: actor.userId,
+                role_code: RoleCode.INSTITUTIONAL_ADMIN as role_code_enum,
+                status: "ACTIVE",
+              },
+              select: { id: true },
+            });
+          const actorRow = await tx.users.findFirst({
+            where: {
+              id: actor.userId,
+              institution_id: institutionId,
+              is_platform_admin: false,
+              account_status: UserAccountStatus.ACTIVE,
+            },
+            select: { id: true },
+          });
+          if (actorAssignment === null || actorRow === null) {
+            throw new AppError(
+              ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
+              "Role changes require an active INSTITUTIONAL_ADMIN assignment (F-14).",
+            );
+          }
+
+          const target = await this.requireUser(tx, institutionId, userId);
+          if (target.account_status === UserAccountStatus.DEACTIVATED) {
+            throw validationError(
+              "user_id",
+              "Roles cannot be changed for a deactivated user.",
+            );
+          }
+
+          const assignments = await tx.user_role_assignments.findMany({
+            where: { institution_id: institutionId, user_id: userId },
+            select: { id: true, role_code: true, status: true },
+          });
+          const currentRoles = assignments
+            .filter((row) => row.status === "ACTIVE")
+            .map((row) => row.role_code as InstitutionalRoleCode)
+            .sort((a, b) => ROLE_ORDER.indexOf(a) - ROLE_ORDER.indexOf(b));
+          const addedRoles = desiredRoles.filter(
+            (role) => !currentRoles.includes(role),
+          );
+          const removedRoles = currentRoles.filter(
+            (role) => !desiredRoles.includes(role),
+          );
+          const mfaRequiredAfter =
+            target.mfa_required ||
+            desiredRoles.some((role) =>
+              MANDATORY_MFA_ROLES.includes(role),
+            );
+
+          if (
+            addedRoles.length === 0 &&
+            removedRoles.length === 0 &&
+            mfaRequiredAfter === target.mfa_required
+          ) {
+            return {
+              wire: await this.serializeOne(tx, institutionId, target),
+              revokedSessionIds: [] as string[],
+            };
+          }
+
+          if (removedRoles.includes(RoleCode.INSTITUTIONAL_ADMIN)) {
+            if (userId === actor.userId) {
+              throw validationError(
+                "roles",
+                "Institutional Admins cannot remove their own INSTITUTIONAL_ADMIN role (F-14).",
+              );
+            }
+            if (target.account_status === UserAccountStatus.ACTIVE) {
+              const iaAssignments =
+                await tx.user_role_assignments.findMany({
+                  where: {
+                    institution_id: institutionId,
+                    role_code:
+                      RoleCode.INSTITUTIONAL_ADMIN as role_code_enum,
+                    status: "ACTIVE",
+                  },
+                  select: { user_id: true },
+                });
+              const activeIaCount = await tx.users.count({
+                where: {
+                  institution_id: institutionId,
+                  id: { in: iaAssignments.map((row) => row.user_id) },
+                  account_status: UserAccountStatus.ACTIVE,
+                },
+              });
+              if (activeIaCount <= 1) {
+                throw validationError(
+                  "roles",
+                  "The last remaining active Institutional Admin cannot be demoted (F-14).",
+                );
+              }
+            }
+          }
+
+          if (removedRoles.includes(RoleCode.PROJECT_COORDINATOR)) {
+            const activeAppointments =
+              await tx.coordinator_appointments.count({
+                where: {
+                  institution_id: institutionId,
+                  user_id: userId,
+                  status: "ACTIVE",
+                },
+              });
+            if (activeAppointments > 0) {
+              throw validationError(
+                "roles",
+                "PROJECT_COORDINATOR cannot be removed while active coordinator appointments exist; revoke the appointments first (F-15).",
+              );
+            }
+          }
+
+          if (removedRoles.includes(RoleCode.PROJECT_SUPERVISOR)) {
+            const supervisorRecord =
+              await tx.supervisor_records.findFirst({
+                where: { institution_id: institutionId, user_id: userId },
+                select: { eligibility_status: true },
+              });
+            if (
+              supervisorRecord !== null &&
+              supervisorRecord.eligibility_status !== "INACTIVE"
+            ) {
+              throw validationError(
+                "roles",
+                "PROJECT_SUPERVISOR cannot be removed while a supervisor record is AVAILABLE or UNAVAILABLE_ON_LEAVE; set the record INACTIVE first (F-16).",
+              );
+            }
+          }
+
+          const now = new Date();
+          const assignmentByRole = new Map(
+            assignments.map((row) => [row.role_code, row]),
+          );
+          for (const role of addedRoles) {
+            const existing = assignmentByRole.get(
+              role as role_code_enum,
+            );
+            if (existing !== undefined) {
+              // Re-assignment reactivates the archived row, preserving the
+              // (institution, user, role) history instead of a second row.
+              await tx.user_role_assignments.update({
+                where: { id: existing.id },
+                data: {
+                  status: "ACTIVE",
+                  assigned_by_user_id: actor.userId,
+                  assigned_at: now,
+                  revoked_at: null,
+                },
+              });
+            } else {
+              await tx.user_role_assignments.create({
+                data: {
+                  institution_id: institutionId,
+                  user_id: userId,
+                  role_code: role as role_code_enum,
+                  assigned_by_user_id: actor.userId,
+                  assigned_at: now,
+                },
+              });
+            }
+          }
+          if (removedRoles.length > 0) {
+            await tx.user_role_assignments.updateMany({
+              where: {
+                institution_id: institutionId,
+                user_id: userId,
+                role_code: {
+                  in: removedRoles as role_code_enum[],
+                },
+                status: "ACTIVE",
+              },
+              data: { status: "ARCHIVED", revoked_at: now },
+            });
+          }
+
+          const updated = await tx.users.update({
+            where: { id: userId },
+            data: { mfa_required: mfaRequiredAfter, updated_at: now },
+            select: USER_SELECT,
+          });
+
+          const grantsMandatoryMfaRole = addedRoles.some((role) =>
+            MANDATORY_MFA_ROLES.includes(role),
+          );
+          let revokedSessionIds: string[] = [];
+          if (removedRoles.length > 0 || grantsMandatoryMfaRole) {
+            const sessions = await tx.user_sessions.findMany({
+              where: { user_id: userId, is_revoked: false },
+              select: { id: true },
+            });
+            revokedSessionIds = sessions.map((session) => session.id);
+            if (revokedSessionIds.length > 0) {
+              await tx.user_sessions.updateMany({
+                where: { user_id: userId, is_revoked: false },
+                data: {
+                  is_revoked: true,
+                  revoked_reason: ROLE_REVOKED_REASON,
+                },
+              });
+            }
+          }
+
+          await this.audit(tx, {
+            institutionId,
+            actor,
+            actionCode: AUDIT_ACTIONS.INSTITUTIONAL_USER_ROLES_UPDATED,
+            targetEntityId: userId,
+            previousState: {
+              roles: [...currentRoles],
+              mfa_required: target.mfa_required,
+              account_status: target.account_status,
+            },
+            resultingState: {
+              roles: [...desiredRoles],
+              added_roles: [...addedRoles],
+              removed_roles: [...removedRoles],
+              mfa_required: mfaRequiredAfter,
+              account_status: target.account_status,
+              revoked_session_count: revokedSessionIds.length,
+            },
+          });
+
+          return {
+            wire: await this.serializeOne(tx, institutionId, updated),
+            revokedSessionIds,
+          };
+        },
+      );
+
+    await this.dropRuntimeSessionState(revokedSessionIds);
+    return wire;
+  }
+
+  // -------------------------------------------------------------------------
   // Deactivate (FR-043, AC-F13-02)
   // -------------------------------------------------------------------------
 
@@ -1778,7 +2071,7 @@ export class InstitutionUserService {
       } catch (error) {
         baseLogger.warn(
           { err: error, module: "institution" },
-          "Failed to delete runtime session state after user deactivation",
+          "Failed to delete runtime session state after session revocation",
         );
       }
     }

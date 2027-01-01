@@ -37,11 +37,12 @@ import type {
   InstitutionUserIdParams,
   ListInstitutionUsersQuery,
   RecoveryAssistBody,
+  ReplaceInstitutionUserRolesBody,
   UpdateInstitutionUserBody,
 } from "./schemas/institution-users.schemas.js";
 
 /**
- * F-09–F-13 institution controller (REST §4.1 Module B). The PEP
+ * F-09–F-14 institution controller (REST §4.1 Module B). The PEP
  * has already enforced session + verified MFA + tenant + subscription gates;
  * this layer additionally requires the INSTITUTIONAL_ADMIN active role and
  * always addresses the session's own tenant (BR-01) — no path or body field
@@ -78,6 +79,7 @@ export interface InstitutionController {
   createUser: RequestHandler;
   bulkImportUsers: RequestHandler;
   updateUser: RequestHandler;
+  updateUserRoles: RequestHandler;
   deactivateUser: RequestHandler;
   recoveryAssist: RequestHandler;
 }
@@ -103,7 +105,7 @@ function requireInstitutionalAdmin(req: Request): IaScope {
   ) {
     throw new AppError(
       ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
-      "Institution routes require an active INSTITUTIONAL_ADMIN role (F-09–F-13).",
+      "Institution routes require an active INSTITUTIONAL_ADMIN role (F-09–F-14).",
     );
   }
   return {
@@ -280,6 +282,21 @@ export function createInstitutionController(deps: {
       .json(await userService.updateUser({ ...scope, userId: user_id, body }));
   };
 
+  const updateUserRoles: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const { user_id } = getValidatedParams<InstitutionUserIdParams>(req);
+    const body = getValidatedBody<ReplaceInstitutionUserRolesBody>(req);
+    res
+      .status(200)
+      .json(
+        await userService.updateUserRoles({
+          ...scope,
+          userId: user_id,
+          body,
+        }),
+      );
+  };
+
   const deactivateUser: RequestHandler = async (req, res) => {
     const scope = requireInstitutionalAdmin(req);
     const { user_id } = getValidatedParams<InstitutionUserIdParams>(req);
@@ -318,6 +335,7 @@ export function createInstitutionController(deps: {
     createUser,
     bulkImportUsers,
     updateUser,
+    updateUserRoles,
     deactivateUser,
     recoveryAssist,
   };

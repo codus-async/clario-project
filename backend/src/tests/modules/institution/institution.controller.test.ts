@@ -12,12 +12,14 @@ const USER_ID = "22222222-2222-4222-8222-222222222222";
 function controllerWith(
   listUsers: ReturnType<typeof vi.fn>,
   bulkImportUsers: ReturnType<typeof vi.fn> = vi.fn(),
+  updateUserRoles: ReturnType<typeof vi.fn> = vi.fn(),
 ) {
   return createInstitutionController({
     institutionService: {} as InstitutionService,
     institutionUserService: {
       listUsers,
       bulkImportUsers,
+      updateUserRoles,
     } as unknown as InstitutionUserService,
   });
 }
@@ -206,5 +208,57 @@ describe("institution controller bulk import (F-13)", () => {
       vi.fn(),
     );
     expect(res.statusCode).toBe(201);
+  });
+});
+
+describe("institution controller replace roles (F-14)", () => {
+  function rolesRequest(activeRole: RoleCode): Request {
+    const req = fakeRequest(activeRole) as unknown as Record<string, unknown>;
+    req["validatedParams"] = { user_id: USER_ID };
+    req["validatedBody"] = {
+      roles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_EXAMINER],
+    };
+    return req as unknown as Request;
+  }
+
+  it("denies a non-IA active role before the role service runs", async () => {
+    const updateUserRoles = vi.fn(async () => ({}));
+    const controller = controllerWith(vi.fn(), vi.fn(), updateUserRoles);
+    await expect(
+      controller.updateUserRoles(
+        rolesRequest(RoleCode.PROJECT_SUPERVISOR),
+        fakeResponse(),
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({ code: "OUT_OF_ASSIGNMENT_SCOPE" });
+    expect(updateUserRoles).not.toHaveBeenCalled();
+  });
+
+  it("passes session tenant, actor, target and role set through for an IA", async () => {
+    const updateUserRoles = vi.fn(async () => ({
+      id: USER_ID,
+      roles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_EXAMINER],
+    }));
+    const controller = controllerWith(vi.fn(), vi.fn(), updateUserRoles);
+    const res = fakeResponse();
+    await controller.updateUserRoles(
+      rolesRequest(RoleCode.INSTITUTIONAL_ADMIN),
+      res,
+      vi.fn(),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(updateUserRoles).toHaveBeenCalledWith(
+      expect.objectContaining({
+        institutionId: INSTITUTION_ID,
+        userId: USER_ID,
+        actor: expect.objectContaining({
+          userId: USER_ID,
+          activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+        }),
+        body: {
+          roles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_EXAMINER],
+        },
+      }),
+    );
   });
 });

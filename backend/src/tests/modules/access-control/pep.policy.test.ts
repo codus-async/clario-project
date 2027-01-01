@@ -779,6 +779,8 @@ describe("evaluateConfidentiality (gate 4b)", () => {
       "/api/v1/institution/users/123/deactivate",
       "/api/v1/institution/users/123/recovery-assist",
       "/api/v1/institution/users/bulk-import",
+      // F-14 role replacement route (Module B).
+      "/api/v1/institution/users/123/roles",
     ]) {
       expect(classifyRouteConfidentiality(path, OPTIONS)).toBe(
         "non_confidential",
@@ -842,6 +844,40 @@ describe("evaluateConfidentiality (gate 4b)", () => {
         ),
       "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
     );
+
+    // IA + Supervisor (FR-047): in IA context — and even with the academic
+    // role active — confidential routes stay blocked; holding a supervisor
+    // role never widens an admin account's reach (BR-25).
+    for (const activeRole of [
+      RoleCode.INSTITUTIONAL_ADMIN,
+      RoleCode.PROJECT_SUPERVISOR,
+    ]) {
+      const iaSupervisor = sessionContext({
+        assignedRoles: [
+          RoleCode.INSTITUTIONAL_ADMIN,
+          RoleCode.PROJECT_SUPERVISOR,
+        ],
+        activeRole,
+        mfaRequired: true,
+        mfaVerified: true,
+      });
+      expectDenial(
+        () =>
+          evaluateConfidentiality(
+            iaSupervisor,
+            "/api/v1/projects/123/submissions",
+            OPTIONS,
+          ),
+        "CONFIDENTIAL_ACADEMIC_RECORD_BLOCKED",
+      );
+      expect(() =>
+        evaluateConfidentiality(
+          iaSupervisor,
+          "/api/v1/institution/users/123/roles",
+          OPTIONS,
+        ),
+      ).not.toThrow();
+    }
 
     // A non-admin dual-role account (AC-F14-01) is never blocked.
     const academicDual = sessionContext({

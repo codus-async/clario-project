@@ -7,8 +7,9 @@ single-user lifecycle an Institutional Admin runs inside their own tenant —
 invite with initial roles under subscription capacity (individually or by
 atomic bulk CSV import with dry-run preview), profile and guardian-consent
 maintenance, deactivation with session revocation, and recovery assist.
-Role assign/revoke, coordinator appointments and supervisor records
-(F-14–F-16) are later Slice 3 steps; the normative requirements live in
+Role assign/revoke (F-14) shipped in Slice 3 Step 4 and is indexed in the
+`roles` capability; coordinator appointments and supervisor records
+(F-15/F-16) are the remaining Slice 3 step; the normative requirements live in
 `/docs`, this file records only what shipped.
 
 ## Requirements

@@ -60,16 +60,19 @@ export type InstitutionalUserListDtoInput = z.infer<
 >;
 
 /**
- * Initial roles for a new institutional user (FR-038). STUDENT is mutually
- * exclusive with staff/admin roles (FR-046); the assign/revoke endpoint that
- * changes roles later is F-14.
+ * A complete institutional role set (FR-045): one or more of the five
+ * institutional roles, never PLATFORM_ADMIN, duplicate-free, STUDENT mutually
+ * exclusive with staff/admin roles (FR-046). Used for initial roles at
+ * creation (FR-038) and for the F-14 full-replacement role update; an empty
+ * set is invalid because a roleless account cannot sign in (removing all
+ * access is deactivation, F-13).
  */
-export const initialRolesSchema = z
+export const institutionalRoleSetSchema = z
   .array(institutionalRoleCodeSchema)
   .min(1)
   .max(5)
   .refine((roles) => new Set(roles).size === roles.length, {
-    message: "initialRoles must not contain duplicates.",
+    message: "roles must not contain duplicates.",
   })
   .refine(
     (roles) => !(roles.includes(RoleCode.STUDENT) && roles.length > 1),
@@ -78,6 +81,10 @@ export const initialRolesSchema = z
         "STUDENT cannot be combined with staff/admin roles (FR-046).",
     },
   );
+export type InstitutionalRoleSet = z.infer<typeof institutionalRoleSetSchema>;
+
+/** Initial roles for a new institutional user (FR-038). */
+export const initialRolesSchema = institutionalRoleSetSchema;
 
 export const createInstitutionalUserRequestDtoSchema = z.object({
   fullName: fullNameSchema,
@@ -92,6 +99,19 @@ export const createInstitutionalUserRequestDtoSchema = z.object({
 });
 export type CreateInstitutionalUserRequestDtoInput = z.infer<
   typeof createInstitutionalUserRequestDtoSchema
+>;
+
+/**
+ * `PUT /institution/users/{id}/roles` (FR-045): full replacement of the
+ * user's institutional role set — `roles` is the complete desired set, so
+ * assign/revoke are the diff against the current set and repeating the same
+ * request is a no-op. The response is the updated institutional user DTO.
+ */
+export const replaceInstitutionalUserRolesRequestDtoSchema = z.object({
+  roles: institutionalRoleSetSchema,
+});
+export type ReplaceInstitutionalUserRolesRequestDtoInput = z.infer<
+  typeof replaceInstitutionalUserRolesRequestDtoSchema
 >;
 
 /** `POST /institution/users/{id}/recovery-assist` actions (FR-044). */
