@@ -1,0 +1,1104 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { PrismaPg } from "@prisma/adapter-pg";
+import {
+  GuardianConsentStatus,
+  RoleCode,
+  UserAccountStatus,
+} from "@clario/shared-contracts";
+import { Client } from "pg";
+import {
+  GenericContainer,
+  Wait,
+  type StartedTestContainer,
+} from "testcontainers";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { PrismaClient } from "../../../generated/prisma/client.js";
+import { appendAuditRecord } from "../../../infrastructure/audit/audit-writer.js";
+import {
+  withTenantTransaction,
+  type TenantContext,
+} from "../../../infrastructure/database/tenant-transaction.js";
+import { PayloadCipher } from "../../../infrastructure/security/payload-cipher.js";
+import {
+  InstitutionUserService,
+  INSTITUTIONAL_USER_INVITATION_EVENT_TYPE,
+  INSTITUTIONAL_USER_INVITATION_TTL_MS,
+} from "../../../modules/institution/institution-user.service.js";
+import type { InstitutionActor } from "../../../modules/institution/institution.types.js";
+import {
+  createInstitutionUserBodySchema,
+  listInstitutionUsersQuerySchema,
+  recoveryAssistBodySchema,
+  updateInstitutionUserBodySchema,
+} from "../../../modules/institution/schemas/institution-users.schemas.js";
+
+const BACKEND_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
+const MIGRATIONS_DIR = join(BACKEND_ROOT, "prisma", "migrations");
+
+const POSTGRES_USER = "clario_admin";
+const POSTGRES_PASSWORD = "clario_test_password";
+const POSTGRES_DB = "clario";
+
+const TEST_CIPHER_KEY = Buffer.alloc(32, 7).toString("base64");
+
+let container: StartedTestContainer;
+let sql: Client;
+let db: PrismaClient;
+let service: InstitutionUserService;
+let deletedSessionIds: string[];
+let clearedIdentifiers: string[];
+
+function firstRow<T>(rows: readonly T[]): T {
+  const row = rows[0];
+  if (row === undefined) {
+    throw new Error("expected at least one row in the result set");
+  }
+  return row;
+}
+
+interface TenantScope {
+  institutionId: string;
+  tenantContext: TenantContext;
+  actor: InstitutionActor;
+}
+
+/** Seeds an ACTIVE institution, its ACTIVE Institutional Admin + IA role. */
+async function seedTenant(
+  code: string,
+  options: { contractedMaxUsers?: number } = {},
+): Promise<TenantScope> {
+  const institution = await sql.query<{ id: string }>(
+    `INSERT INTO institutions (
+       name, code_slug, primary_contact_name, primary_contact_email, account_status
+     ) VALUES ($1, $2, 'Users Test Contact', $3, 'ACTIVE')
+     RETURNING id`,
+    [
+      `Users Test University ${code}`,
+      code.slice(0, 20),
+      `users-${code.toLowerCase()}@example.edu`,
+    ],
+  );
+  const institutionId = firstRow(institution.rows).id;
+  const user = await sql.query<{ id: string }>(
+    `INSERT INTO users (
+       institution_id, institutional_id_number, full_name, email,
+       account_status, mfa_required, mfa_enrolled
+     ) VALUES ($1, $2, 'Users Admin', $3, 'ACTIVE', TRUE, TRUE)
+     RETURNING id`,
+    [institutionId, `${code}/ADMIN/0001`, `admin-${code.toLowerCase()}@example.edu`],
+  );
+  const actorId = firstRow(user.rows).id;
+  await sql.query(
+    `INSERT INTO user_role_assignments
+       (institution_id, user_id, role_code, assigned_by_user_id)
+     VALUES ($1, $2, 'INSTITUTIONAL_ADMIN', $2)`,
+    [institutionId, actorId],
+  );
+  if (options.contractedMaxUsers !== undefined) {
+    const plan = await sql.query<{ id: string }>(
+      `INSERT INTO subscription_plans
+         (plan_code, plan_name, price_kobo, billing_interval,
+          billing_duration_days, max_user_capacity, status)
+       VALUES ($1, $2, 1000000, 'ANNUAL', 365, $3, 'ACTIVE')
+       RETURNING id`,
+      [
+        `PLAN-${code}`,
+        `Plan ${code}`,
+        Math.max(options.contractedMaxUsers, 1),
+      ],
+    );
+    await sql.query(
+      `INSERT INTO institutional_subscriptions
+         (institution_id, plan_id, contracted_price_kobo, contracted_max_users,
+          subscription_status, billing_legal_name, billing_email)
+       VALUES ($1, $2, 1000000, $3, 'ACTIVE', $4, $5)`,
+      [
+        institutionId,
+        firstRow(plan.rows).id,
+        options.contractedMaxUsers,
+        `Users Test University ${code}`,
+        `billing-${code.toLowerCase()}@example.edu`,
+      ],
+    );
+  }
+  return {
+    institutionId,
+    tenantContext: {
+      institutionId,
+      isPlatformAdmin: false,
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      coordinatorAppointmentId: null,
+    },
+    actor: {
+      userId: actorId,
+      activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+      ip: "203.0.113.9",
+    },
+  };
+}
+
+async function seedDepartment(
+  scope: TenantScope,
+  code: string,
+  status: "ACTIVE" | "ARCHIVED" = "ACTIVE",
+): Promise<string> {
+  const faculty = await sql.query<{ id: string }>(
+    `INSERT INTO faculties (institution_id, name, code, status)
+     VALUES ($1, $2, $3, 'ACTIVE') RETURNING id`,
+    [scope.institutionId, `Faculty ${code}`, `F${code}`.slice(0, 20)],
+  );
+  const department = await sql.query<{ id: string }>(
+    `INSERT INTO departments (institution_id, faculty_id, name, code, status)
+     VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [
+      scope.institutionId,
+      firstRow(faculty.rows).id,
+      `Department ${code}`,
+      code.slice(0, 20),
+      status,
+    ],
+  );
+  return firstRow(department.rows).id;
+}
+
+let createCounter = 0;
+
+/** Unique email/ID per call: email uniqueness is global across tenants. */
+function createBody(overrides: Record<string, unknown> = {}) {
+  createCounter += 1;
+  return createInstitutionUserBodySchema.parse({
+    full_name: "Adaeze Okafor",
+    email: `adaeze.okafor+${String(createCounter)}@example.edu`,
+    institutional_id_number: `STU/2027/${String(createCounter).padStart(3, "0")}`,
+    initial_roles: [RoleCode.STUDENT],
+    ...overrides,
+  });
+}
+
+async function auditCodesFor(targetEntityId: string): Promise<string[]> {
+  const rows = await sql.query<{ action_code: string }>(
+    `SELECT action_code FROM audit_logs
+      WHERE target_entity_id = $1 ORDER BY sequence_num ASC`,
+    [targetEntityId],
+  );
+  return rows.rows.map((row) => row.action_code);
+}
+
+async function outboxEventsFor(aggregateId: string) {
+  const rows = await sql.query<{
+    event_type: string;
+    institution_id: string | null;
+    payload_jsonb: Record<string, unknown>;
+  }>(
+    `SELECT event_type, institution_id, payload_jsonb
+       FROM transactional_outbox_events
+      WHERE aggregate_id = $1 ORDER BY created_at ASC, id ASC`,
+    [aggregateId],
+  );
+  return rows.rows;
+}
+
+beforeAll(async () => {
+  container = await new GenericContainer("postgres:16")
+    .withEnvironment({ POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB })
+    .withExposedPorts(5432)
+    .withWaitStrategy(
+      Wait.forLogMessage(/database system is ready to accept connections/, 2),
+    )
+    .start();
+
+  const connectionString = `postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${container.getHost()}:${String(
+    container.getMappedPort(5432),
+  )}/${POSTGRES_DB}`;
+
+  sql = new Client({ connectionString });
+  await sql.connect();
+
+  const migrations = (await readdir(MIGRATIONS_DIR, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  expect(migrations.length).toBeGreaterThanOrEqual(8);
+  for (const migration of migrations) {
+    const statement = await readFile(
+      join(MIGRATIONS_DIR, migration, "migration.sql"),
+      "utf8",
+    );
+    await sql.query(statement);
+  }
+
+  db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  deletedSessionIds = [];
+  clearedIdentifiers = [];
+
+  const runInTenantTransaction: typeof withTenantTransaction = (
+    context,
+    handler,
+    options,
+  ) => withTenantTransaction(context, handler, { client: db, ...options });
+
+  service = new InstitutionUserService({
+    dependencies: {
+      prisma: db,
+      runInTenantTransaction,
+      auditWriter: { appendAuditRecord },
+      payloadCipher: new PayloadCipher(TEST_CIPHER_KEY),
+      sessionStore: {
+        delete: async (sessionId: string) => {
+          deletedSessionIds.push(sessionId);
+        },
+      },
+      loginProtection: {
+        recordSuccess: async (input: { identifier: string }) => {
+          clearedIdentifiers.push(input.identifier);
+        },
+      },
+      passwordResetTokenTtlMinutes: 60,
+    },
+  });
+}, 300_000);
+
+afterAll(async () => {
+  await db?.$disconnect();
+  await sql?.end();
+  await container?.stop();
+}, 60_000);
+
+describe("create + invite (FR-038–FR-041, AC-F13-01)", () => {
+  it("creates an INVITED user with role, outbox invitation and audit atomically", async () => {
+    const scope = await seedTenant("CRE1");
+    const departmentId = await seedDepartment(scope, "CSC1");
+    const before = Date.now();
+
+    const created = await service.createUser({
+      ...scope,
+      body: createBody({ primary_department_id: departmentId }),
+    });
+
+    expect(created).toMatchObject({
+      institution_id: scope.institutionId,
+      full_name: "Adaeze Okafor",
+      account_status: UserAccountStatus.INVITED,
+      roles: [RoleCode.STUDENT],
+      primary_department_id: departmentId,
+      primary_department_name: "Department CSC1",
+      mfa_required: false,
+      is_under_18: false,
+      guardian_consent_status: GuardianConsentStatus.NOT_REQUIRED_ADULT,
+    });
+    const expiresAt = new Date(
+      created.invitation_expires_at_utc ?? "",
+    ).getTime();
+    expect(expiresAt).toBeGreaterThanOrEqual(
+      before + INSTITUTIONAL_USER_INVITATION_TTL_MS - 5_000,
+    );
+    expect(expiresAt).toBeLessThanOrEqual(
+      Date.now() + INSTITUTIONAL_USER_INVITATION_TTL_MS + 5_000,
+    );
+
+    const row = firstRow(
+      (
+        await sql.query<{ invitation_token_hash: string }>(
+          `SELECT invitation_token_hash FROM users WHERE id = $1`,
+          [created.id],
+        )
+      ).rows,
+    );
+    expect(row.invitation_token_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    const events = await outboxEventsFor(created.id);
+    expect(events).toHaveLength(1);
+    expect(firstRow(events).event_type).toBe(
+      INSTITUTIONAL_USER_INVITATION_EVENT_TYPE,
+    );
+    expect(firstRow(events).institution_id).toBe(scope.institutionId);
+    expect(firstRow(events).payload_jsonb).toMatchObject({
+      email: created.email,
+      institution_name: "Users Test University CRE1",
+      mfa_required: false,
+    });
+    expect(
+      String(firstRow(events).payload_jsonb["token_encrypted"]),
+    ).not.toContain(row.invitation_token_hash);
+
+    expect(await auditCodesFor(created.id)).toEqual([
+      "INSTITUTIONAL_USER_CREATED",
+    ]);
+  });
+
+  it("marks MFA required immediately for IA/Coordinator initial roles (FR-040)", async () => {
+    const scope = await seedTenant("CRE2");
+    const coordinator = await service.createUser({
+      ...scope,
+      body: createBody({
+        email: "coord@example.edu",
+        institutional_id_number: "STAFF/001",
+        initial_roles: [
+          RoleCode.PROJECT_COORDINATOR,
+          RoleCode.PROJECT_SUPERVISOR,
+        ],
+      }),
+    });
+    expect(coordinator.mfa_required).toBe(true);
+    expect(coordinator.roles).toEqual([
+      RoleCode.PROJECT_COORDINATOR,
+      RoleCode.PROJECT_SUPERVISOR,
+    ]);
+    const events = await outboxEventsFor(coordinator.id);
+    expect(firstRow(events).payload_jsonb["mfa_required"]).toBe(true);
+  });
+
+  it("records under-18 guardian consent without blocking creation (FR-041)", async () => {
+    const scope = await seedTenant("CRE3");
+    const minor = await service.createUser({
+      ...scope,
+      body: createBody({
+        email: "minor@example.edu",
+        institutional_id_number: "STU/2027/002",
+        is_under_18: true,
+        guardian_name: "Ngozi Okafor",
+        guardian_email: "ngozi@example.com",
+      }),
+    });
+    expect(minor).toMatchObject({
+      is_under_18: true,
+      guardian_name: "Ngozi Okafor",
+      guardian_consent_status: GuardianConsentStatus.PENDING_VERIFICATION,
+      account_status: UserAccountStatus.INVITED,
+    });
+
+    await expect(
+      service.createUser({
+        ...scope,
+        body: createBody({
+          email: "adult-guardian@example.edu",
+          institutional_id_number: "STU/2027/003",
+          guardian_name: "Should Not Record",
+        }),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    await expect(
+      service.createUser({
+        ...scope,
+        body: createBody({
+          email: "minor-adult-consent@example.edu",
+          institutional_id_number: "STU/2027/004",
+          is_under_18: true,
+          guardian_consent_status: GuardianConsentStatus.NOT_REQUIRED_ADULT,
+        }),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("rejects duplicate email globally and institutional ID per institution", async () => {
+    const a = await seedTenant("DUP1A");
+    const b = await seedTenant("DUP1B");
+    const first = await service.createUser({ ...a, body: createBody() });
+
+    // Same email, another institution, any casing: rejected (global rule).
+    await expect(
+      service.createUser({
+        ...b,
+        body: createBody({
+          email: first.email.toUpperCase(),
+          institutional_id_number: "OTHER/001",
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      fieldErrors: [expect.objectContaining({ field: "email" })],
+    });
+    // Same institutional ID inside A: rejected; inside B: allowed.
+    await expect(
+      service.createUser({
+        ...a,
+        body: createBody({
+          email: "second@example.edu",
+          institutional_id_number: first.institutional_id_number,
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      fieldErrors: [
+        expect.objectContaining({ field: "institutional_id_number" }),
+      ],
+    });
+    const inB = await service.createUser({
+      ...b,
+      body: createBody({
+        email: "adaeze.b@example.edu",
+        institutional_id_number: first.institutional_id_number,
+      }),
+    });
+    expect(inB.institutional_id_number).toBe(first.institutional_id_number);
+  });
+
+  it("rejects a department from another tenant or an archived department", async () => {
+    const a = await seedTenant("DEPT1A");
+    const b = await seedTenant("DEPT1B");
+    const foreignDepartment = await seedDepartment(b, "CSCB");
+    const archivedDepartment = await seedDepartment(a, "OLD1", "ARCHIVED");
+
+    for (const departmentId of [foreignDepartment, archivedDepartment]) {
+      await expect(
+        service.createUser({
+          ...a,
+          body: createBody({
+            email: `dept-${departmentId.slice(0, 8)}@example.edu`,
+            institutional_id_number: `STU/${departmentId.slice(0, 8)}`,
+            primary_department_id: departmentId,
+          }),
+        }),
+      ).rejects.toMatchObject({
+        code: "VALIDATION_ERROR",
+        fieldErrors: [
+          expect.objectContaining({ field: "primary_department_id" }),
+        ],
+      });
+    }
+  });
+});
+
+describe("directory (F-13 §D)", () => {
+  it("searches, filters by status/role/department and paginates by cursor", async () => {
+    const scope = await seedTenant("LIST1");
+    const departmentId = await seedDepartment(scope, "MTH1");
+    await service.createUser({
+      ...scope,
+      body: createBody({
+        full_name: "Bola Adeyemi",
+        email: "bola@example.edu",
+        institutional_id_number: "STU/LIST/001",
+        primary_department_id: departmentId,
+      }),
+    });
+    await service.createUser({
+      ...scope,
+      body: createBody({
+        full_name: "Chidi Eze",
+        email: "chidi@example.edu",
+        institutional_id_number: "STAFF/LIST/001",
+        initial_roles: [RoleCode.PROJECT_SUPERVISOR],
+      }),
+    });
+
+    const all = await service.listUsers({
+      ...scope,
+      query: listInstitutionUsersQuerySchema.parse({ limit: 2 }),
+    });
+    expect(all.items).toHaveLength(2);
+    expect(all.has_more).toBe(true);
+    expect(all.next_cursor).not.toBeNull();
+    const rest = await service.listUsers({
+      ...scope,
+      query: listInstitutionUsersQuerySchema.parse({
+        limit: 2,
+        cursor: all.next_cursor ?? undefined,
+      }),
+    });
+    expect(rest.items).toHaveLength(1);
+    expect(rest.has_more).toBe(false);
+    const names = [...all.items, ...rest.items].map((row) => row.full_name);
+    expect(names).toEqual(["Bola Adeyemi", "Chidi Eze", "Users Admin"]);
+
+    const searched = await service.listUsers({
+      ...scope,
+      query: listInstitutionUsersQuerySchema.parse({ search: "bola@" }),
+    });
+    expect(searched.items.map((row) => row.email)).toEqual([
+      "bola@example.edu",
+    ]);
+    const byRole = await service.listUsers({
+      ...scope,
+      query: listInstitutionUsersQuerySchema.parse({
+        role: RoleCode.PROJECT_SUPERVISOR,
+      }),
+    });
+    expect(byRole.items.map((row) => row.email)).toEqual([
+      "chidi@example.edu",
+    ]);
+    const byDepartment = await service.listUsers({
+      ...scope,
+      query: listInstitutionUsersQuerySchema.parse({
+        department_id: departmentId,
+        status: UserAccountStatus.INVITED,
+      }),
+    });
+    expect(byDepartment.items.map((row) => row.email)).toEqual([
+      "bola@example.edu",
+    ]);
+    const activeOnly = await service.listUsers({
+      ...scope,
+      query: listInstitutionUsersQuerySchema.parse({
+        status: UserAccountStatus.ACTIVE,
+      }),
+    });
+    expect(activeOnly.items.map((row) => row.full_name)).toEqual([
+      "Users Admin",
+    ]);
+  });
+
+  it("never lists another tenant's users (BR-01)", async () => {
+    const a = await seedTenant("LIST2A");
+    const b = await seedTenant("LIST2B");
+    await service.createUser({
+      ...b,
+      body: createBody({ email: "only-b@example.edu" }),
+    });
+    const listed = await service.listUsers({
+      ...a,
+      query: listInstitutionUsersQuerySchema.parse({ search: "only-b" }),
+    });
+    expect(listed.items).toEqual([]);
+  });
+});
+
+describe("capacity gate (FR-039, AC-F13-03)", () => {
+  it("counts ACTIVE + INVITED against contracted_max_users", async () => {
+    // Seeded IA is ACTIVE (1); contracted 2 leaves room for exactly one.
+    const scope = await seedTenant("CAP1", { contractedMaxUsers: 2 });
+    await service.createUser({ ...scope, body: createBody() });
+    await expect(
+      service.createUser({
+        ...scope,
+        body: createBody({
+          email: "over-capacity@example.edu",
+          institutional_id_number: "STU/CAP/002",
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      fieldErrors: [expect.objectContaining({ field: "capacity" })],
+    });
+  });
+
+  it("deactivated users free capacity", async () => {
+    const scope = await seedTenant("CAP2", { contractedMaxUsers: 2 });
+    const invited = await service.createUser({ ...scope, body: createBody() });
+    await service.deactivateUser({ ...scope, userId: invited.id });
+    const replacement = await service.createUser({
+      ...scope,
+      body: createBody({
+        email: "replacement@example.edu",
+        institutional_id_number: "STU/CAP/003",
+      }),
+    });
+    expect(replacement.account_status).toBe(UserAccountStatus.INVITED);
+  });
+
+  it("serializes concurrent creates so capacity cannot overshoot", async () => {
+    const scope = await seedTenant("CAP3", { contractedMaxUsers: 2 });
+    const attempts = await Promise.allSettled([
+      service.createUser({
+        ...scope,
+        body: createBody({
+          email: "race-one@example.edu",
+          institutional_id_number: "STU/RACE/001",
+        }),
+      }),
+      service.createUser({
+        ...scope,
+        body: createBody({
+          email: "race-two@example.edu",
+          institutional_id_number: "STU/RACE/002",
+        }),
+      }),
+    ]);
+    const fulfilled = attempts.filter((r) => r.status === "fulfilled");
+    const rejected = attempts.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(firstRow(rejected)).toMatchObject({
+      reason: { code: "VALIDATION_ERROR" },
+    });
+    const counted = firstRow(
+      (
+        await sql.query<{ count: string }>(
+          `SELECT count(*)::text AS count FROM users
+            WHERE institution_id = $1 AND account_status IN ('ACTIVE','INVITED')`,
+          [scope.institutionId],
+        )
+      ).rows,
+    );
+    expect(counted.count).toBe("2");
+  });
+
+  it("enforces the 5,000 ceiling when there is no subscription row", async () => {
+    const scope = await seedTenant("CAP4");
+    // Seeded IA (1) + 4,999 invited = 5,000 counted users.
+    await sql.query(
+      `INSERT INTO users (
+         institution_id, institutional_id_number, full_name, email, account_status
+       )
+       SELECT $1, 'BULK/' || g, 'Bulk User ' || g,
+              'bulk-' || g || '@example.edu', 'INVITED'
+         FROM generate_series(1, 4999) AS g`,
+      [scope.institutionId],
+    );
+    await expect(
+      service.createUser({
+        ...scope,
+        body: createBody({
+          email: "five-thousand-and-one@example.edu",
+          institutional_id_number: "STU/CAP/5001",
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      fieldErrors: [expect.objectContaining({ field: "capacity" })],
+    });
+  }, 60_000);
+});
+
+describe("profile update (FR-041, FR-042)", () => {
+  it("updates profile/department/consent with audit and clears guardian data at 18", async () => {
+    const scope = await seedTenant("UPD1");
+    const departmentId = await seedDepartment(scope, "PHY1");
+    const minor = await service.createUser({
+      ...scope,
+      body: createBody({
+        email: "upd-minor@example.edu",
+        is_under_18: true,
+        guardian_name: "Guardian One",
+        guardian_email: "guardian@example.com",
+      }),
+    });
+
+    const verified = await service.updateUser({
+      ...scope,
+      userId: minor.id,
+      body: updateInstitutionUserBodySchema.parse({
+        full_name: "Adaeze Okafor-Smith",
+        primary_department_id: departmentId,
+        guardian_consent_status: GuardianConsentStatus.VERIFIED,
+      }),
+    });
+    expect(verified).toMatchObject({
+      full_name: "Adaeze Okafor-Smith",
+      primary_department_name: "Department PHY1",
+      guardian_consent_status: GuardianConsentStatus.VERIFIED,
+    });
+
+    const adult = await service.updateUser({
+      ...scope,
+      userId: minor.id,
+      body: updateInstitutionUserBodySchema.parse({ is_under_18: false }),
+    });
+    expect(adult).toMatchObject({
+      is_under_18: false,
+      guardian_name: null,
+      guardian_email: null,
+      guardian_consent_status: GuardianConsentStatus.NOT_REQUIRED_ADULT,
+    });
+    expect(await auditCodesFor(minor.id)).toEqual([
+      "INSTITUTIONAL_USER_CREATED",
+      "INSTITUTIONAL_USER_UPDATED",
+      "INSTITUTIONAL_USER_UPDATED",
+    ]);
+  });
+
+  it("reissues the invitation when an INVITED user's email changes", async () => {
+    const scope = await seedTenant("UPD2");
+    const invited = await service.createUser({ ...scope, body: createBody() });
+    const hashBefore = firstRow(
+      (
+        await sql.query<{ invitation_token_hash: string }>(
+          `SELECT invitation_token_hash FROM users WHERE id = $1`,
+          [invited.id],
+        )
+      ).rows,
+    ).invitation_token_hash;
+
+    const updated = await service.updateUser({
+      ...scope,
+      userId: invited.id,
+      body: updateInstitutionUserBodySchema.parse({
+        email: "adaeze.new@example.edu",
+      }),
+    });
+    expect(updated.email).toBe("adaeze.new@example.edu");
+    const hashAfter = firstRow(
+      (
+        await sql.query<{ invitation_token_hash: string }>(
+          `SELECT invitation_token_hash FROM users WHERE id = $1`,
+          [invited.id],
+        )
+      ).rows,
+    ).invitation_token_hash;
+    expect(hashAfter).not.toBe(hashBefore);
+    const events = await outboxEventsFor(invited.id);
+    expect(events).toHaveLength(2);
+    expect(events[1]?.payload_jsonb["email"]).toBe("adaeze.new@example.edu");
+    expect(clearedIdentifiers).toContain(invited.email);
+  });
+
+  it("rejects duplicate email/institutional ID on update", async () => {
+    const scope = await seedTenant("UPD3");
+    const first = await service.createUser({ ...scope, body: createBody() });
+    const second = await service.createUser({
+      ...scope,
+      body: createBody({
+        email: "second.upd@example.edu",
+        institutional_id_number: "STU/UPD/002",
+      }),
+    });
+    await expect(
+      service.updateUser({
+        ...scope,
+        userId: second.id,
+        body: updateInstitutionUserBodySchema.parse({
+          email: first.email.toUpperCase(),
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      fieldErrors: [expect.objectContaining({ field: "email" })],
+    });
+    await expect(
+      service.updateUser({
+        ...scope,
+        userId: second.id,
+        body: updateInstitutionUserBodySchema.parse({
+          institutional_id_number: first.institutional_id_number.toLowerCase(),
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      fieldErrors: [
+        expect.objectContaining({ field: "institutional_id_number" }),
+      ],
+    });
+  });
+});
+
+describe("deactivate (FR-043, AC-F13-02)", () => {
+  it("revokes DB + runtime sessions, clears credentials and preserves history", async () => {
+    const scope = await seedTenant("DEACT1");
+    const created = await service.createUser({
+      ...scope,
+      body: createBody({ email: "deact@example.edu" }),
+    });
+    await sql.query(
+      `UPDATE users SET account_status = 'ACTIVE',
+              invitation_token_hash = NULL, invitation_expires_at = NULL
+        WHERE id = $1`,
+      [created.id],
+    );
+    const session = await sql.query<{ id: string }>(
+      `INSERT INTO user_sessions
+         (user_id, institution_id, active_role, mfa_verified, expires_at)
+       VALUES ($1, $2, 'STUDENT', FALSE, NOW() + INTERVAL '1 day')
+       RETURNING id`,
+      [created.id, scope.institutionId],
+    );
+    const sessionId = firstRow(session.rows).id;
+
+    const deactivated = await service.deactivateUser({
+      ...scope,
+      userId: created.id,
+    });
+    expect(deactivated.account_status).toBe(UserAccountStatus.DEACTIVATED);
+    expect(deactivated.roles).toEqual([RoleCode.STUDENT]);
+
+    const sessionRow = firstRow(
+      (
+        await sql.query<{ is_revoked: boolean; revoked_reason: string }>(
+          `SELECT is_revoked, revoked_reason FROM user_sessions WHERE id = $1`,
+          [sessionId],
+        )
+      ).rows,
+    );
+    expect(sessionRow).toEqual({
+      is_revoked: true,
+      revoked_reason: "INSTITUTIONAL_USER_DEACTIVATED",
+    });
+    expect(deletedSessionIds).toContain(sessionId);
+    // Role assignment history survives deactivation.
+    const assignments = firstRow(
+      (
+        await sql.query<{ count: string }>(
+          `SELECT count(*)::text AS count FROM user_role_assignments
+            WHERE user_id = $1`,
+          [created.id],
+        )
+      ).rows,
+    );
+    expect(assignments.count).toBe("1");
+    expect(await auditCodesFor(created.id)).toContain(
+      "INSTITUTIONAL_USER_DEACTIVATED",
+    );
+
+    await expect(
+      service.deactivateUser({ ...scope, userId: created.id }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("blocks self-deactivation and last-active-IA deactivation", async () => {
+    const scope = await seedTenant("DEACT2");
+    await expect(
+      service.deactivateUser({ ...scope, userId: scope.actor.userId }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      fieldErrors: [expect.objectContaining({ field: "user_id" })],
+    });
+
+    // A second IA can be deactivated while the actor remains…
+    const secondAdmin = await service.createUser({
+      ...scope,
+      body: createBody({
+        email: "second-admin@example.edu",
+        institutional_id_number: "STAFF/ADMIN/002",
+        initial_roles: [RoleCode.INSTITUTIONAL_ADMIN],
+      }),
+    });
+    await sql.query(
+      `UPDATE users SET account_status = 'ACTIVE' WHERE id = $1`,
+      [secondAdmin.id],
+    );
+    const deactivated = await service.deactivateUser({
+      ...scope,
+      userId: secondAdmin.id,
+    });
+    expect(deactivated.account_status).toBe(UserAccountStatus.DEACTIVATED);
+
+    // …but the sole remaining ACTIVE IA cannot, even by another actor id.
+    const otherActorScope: TenantScope = {
+      ...scope,
+      actor: {
+        userId: secondAdmin.id,
+        activeRole: RoleCode.INSTITUTIONAL_ADMIN,
+        ip: "203.0.113.9",
+      },
+    };
+    await expect(
+      service.deactivateUser({
+        ...otherActorScope,
+        userId: scope.actor.userId,
+      }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      fieldErrors: [expect.objectContaining({ field: "user_id" })],
+    });
+  });
+
+  it("deactivating an INVITED user kills the pending invitation", async () => {
+    const scope = await seedTenant("DEACT3");
+    const invited = await service.createUser({ ...scope, body: createBody() });
+    await service.deactivateUser({ ...scope, userId: invited.id });
+    const row = firstRow(
+      (
+        await sql.query<{
+          account_status: string;
+          invitation_token_hash: string | null;
+        }>(
+          `SELECT account_status, invitation_token_hash FROM users WHERE id = $1`,
+          [invited.id],
+        )
+      ).rows,
+    );
+    expect(row).toEqual({
+      account_status: "DEACTIVATED",
+      invitation_token_hash: null,
+    });
+  });
+});
+
+describe("recovery assist (FR-044)", () => {
+  it("resends the invitation for an INVITED user, rotating the token", async () => {
+    const scope = await seedTenant("REC1");
+    const invited = await service.createUser({ ...scope, body: createBody() });
+    const hashBefore = firstRow(
+      (
+        await sql.query<{ invitation_token_hash: string }>(
+          `SELECT invitation_token_hash FROM users WHERE id = $1`,
+          [invited.id],
+        )
+      ).rows,
+    ).invitation_token_hash;
+
+    const result = await service.recoveryAssist({
+      ...scope,
+      userId: invited.id,
+      body: recoveryAssistBodySchema.parse({}),
+    });
+    expect(result).toMatchObject({
+      user_id: invited.id,
+      account_status: UserAccountStatus.INVITED,
+      action_taken: "INVITATION_RESENT",
+    });
+    expect(result.expires_at_utc).not.toBeNull();
+    const hashAfter = firstRow(
+      (
+        await sql.query<{ invitation_token_hash: string }>(
+          `SELECT invitation_token_hash FROM users WHERE id = $1`,
+          [invited.id],
+        )
+      ).rows,
+    ).invitation_token_hash;
+    expect(hashAfter).not.toBe(hashBefore);
+    expect(await outboxEventsFor(invited.id)).toHaveLength(2);
+    expect(await auditCodesFor(invited.id)).toContain(
+      "INSTITUTIONAL_USER_RECOVERY_ASSISTED",
+    );
+
+    await expect(
+      service.recoveryAssist({
+        ...scope,
+        userId: invited.id,
+        body: recoveryAssistBodySchema.parse({ action: "PASSWORD_RESET" }),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("queues a password reset for an ACTIVE user and clears lockout counters", async () => {
+    const scope = await seedTenant("REC2");
+    const created = await service.createUser({
+      ...scope,
+      body: createBody({ email: "reset-me@example.edu" }),
+    });
+    await sql.query(
+      `UPDATE users SET account_status = 'ACTIVE', failed_login_attempts = 5,
+              locked_until = NOW() + INTERVAL '15 minutes'
+        WHERE id = $1`,
+      [created.id],
+    );
+    clearedIdentifiers = [];
+
+    const result = await service.recoveryAssist({
+      ...scope,
+      userId: created.id,
+      body: recoveryAssistBodySchema.parse({}),
+    });
+    expect(result).toMatchObject({
+      account_status: UserAccountStatus.ACTIVE,
+      action_taken: "PASSWORD_RESET_EMAIL_QUEUED",
+    });
+    const row = firstRow(
+      (
+        await sql.query<{
+          password_reset_token_hash: string;
+          failed_login_attempts: number;
+          locked_until: Date | null;
+        }>(
+          `SELECT password_reset_token_hash, failed_login_attempts, locked_until
+             FROM users WHERE id = $1`,
+          [created.id],
+        )
+      ).rows,
+    );
+    expect(row.password_reset_token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.failed_login_attempts).toBe(0);
+    expect(row.locked_until).toBeNull();
+    const events = await outboxEventsFor(created.id);
+    expect(events.at(-1)?.event_type).toBe("AUTH_PASSWORD_RESET_REQUESTED");
+    expect(clearedIdentifiers).toContain("reset-me@example.edu");
+    expect(clearedIdentifiers).toContain(
+      created.institutional_id_number.toLowerCase(),
+    );
+  });
+
+  it("clears a login lockout without queueing email", async () => {
+    const scope = await seedTenant("REC3");
+    const created = await service.createUser({
+      ...scope,
+      body: createBody({ email: "locked@example.edu" }),
+    });
+    await sql.query(
+      `UPDATE users SET account_status = 'ACTIVE', failed_login_attempts = 9,
+              locked_until = NOW() + INTERVAL '30 minutes'
+        WHERE id = $1`,
+      [created.id],
+    );
+    clearedIdentifiers = [];
+    const eventsBefore = (await outboxEventsFor(created.id)).length;
+
+    const result = await service.recoveryAssist({
+      ...scope,
+      userId: created.id,
+      body: recoveryAssistBodySchema.parse({ action: "CLEAR_LOCKOUT" }),
+    });
+    expect(result).toMatchObject({
+      action_taken: "LOCKOUT_CLEARED",
+      expires_at_utc: null,
+    });
+    expect(clearedIdentifiers).toContain("locked@example.edu");
+    expect((await outboxEventsFor(created.id)).length).toBe(eventsBefore);
+    const row = firstRow(
+      (
+        await sql.query<{ failed_login_attempts: number }>(
+          `SELECT failed_login_attempts FROM users WHERE id = $1`,
+          [created.id],
+        )
+      ).rows,
+    );
+    expect(row.failed_login_attempts).toBe(0);
+  });
+
+  it("rejects recovery assist for a deactivated user", async () => {
+    const scope = await seedTenant("REC4");
+    const invited = await service.createUser({ ...scope, body: createBody() });
+    await service.deactivateUser({ ...scope, userId: invited.id });
+    await expect(
+      service.recoveryAssist({
+        ...scope,
+        userId: invited.id,
+        body: recoveryAssistBodySchema.parse({}),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+});
+
+describe("tenant isolation (BR-01)", () => {
+  it("cross-tenant update/deactivate/recovery read as not found", async () => {
+    const a = await seedTenant("ISO1A");
+    const b = await seedTenant("ISO1B");
+    const inB = await service.createUser({
+      ...b,
+      body: createBody({ email: "iso-b@example.edu" }),
+    });
+
+    await expect(
+      service.updateUser({
+        ...a,
+        userId: inB.id,
+        body: updateInstitutionUserBodySchema.parse({ full_name: "Hijacked" }),
+      }),
+    ).rejects.toMatchObject({ code: "RESOURCE_NOT_FOUND" });
+    await expect(
+      service.deactivateUser({ ...a, userId: inB.id }),
+    ).rejects.toMatchObject({ code: "RESOURCE_NOT_FOUND" });
+    await expect(
+      service.recoveryAssist({
+        ...a,
+        userId: inB.id,
+        body: recoveryAssistBodySchema.parse({}),
+      }),
+    ).rejects.toMatchObject({ code: "RESOURCE_NOT_FOUND" });
+
+    const row = firstRow(
+      (
+        await sql.query<{ full_name: string; account_status: string }>(
+          `SELECT full_name, account_status FROM users WHERE id = $1`,
+          [inB.id],
+        )
+      ).rows,
+    );
+    expect(row).toEqual({ full_name: "Adaeze Okafor", account_status: "INVITED" });
+  });
+
+  it("rejects a tenant context that disagrees with the session institution", async () => {
+    const a = await seedTenant("ISO2A");
+    const b = await seedTenant("ISO2B");
+    await expect(
+      service.listUsers({
+        institutionId: a.institutionId,
+        tenantContext: b.tenantContext,
+        query: listInstitutionUsersQuerySchema.parse({}),
+      }),
+    ).rejects.toMatchObject({ code: "OUT_OF_ASSIGNMENT_SCOPE" });
+  });
+});

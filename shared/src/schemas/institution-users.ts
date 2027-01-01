@@ -1,0 +1,117 @@
+import { z } from "zod";
+
+import { RoleCode } from "../enums/contracts.js";
+
+import {
+  guardianConsentStatusSchema,
+  institutionalRoleCodeSchema,
+  userAccountStatusSchema,
+} from "./domain-enums.js";
+import { cursorPaginationMetaSchema } from "./pagination.js";
+import { isoDateTimeUtcSchema } from "./scalars.js";
+
+/**
+ * F-13 shared DTO schemas (Module B). These mirror the camelCase
+ * `InstitutionalUserDto` / `CreateInstitutionalUserRequestDto` contracts so
+ * client and backend validate the same shapes; the HTTP wire format stays
+ * snake_case (REST Module B), serialised by the backend institution module.
+ */
+
+const uuidSchema = z.uuid();
+
+/** `users.full_name` / `guardian_name` are VARCHAR(120); F-13 §D floor is 2. */
+const fullNameSchema = z.string().trim().min(2).max(120);
+const emailSchema = z.string().trim().max(254).pipe(z.email());
+/** Staff/matric number: CITEXT, required for tenant users (schema CHECK). */
+const institutionalIdNumberSchema = z.string().trim().min(1).max(100);
+
+export const institutionalUserDtoSchema = z.object({
+  id: uuidSchema,
+  institutionId: uuidSchema,
+  fullName: fullNameSchema,
+  email: emailSchema,
+  institutionalIdNumber: institutionalIdNumberSchema,
+  primaryDepartmentId: uuidSchema.nullable(),
+  primaryDepartmentName: z.string().nullable(),
+  accountStatus: userAccountStatusSchema,
+  assignedRoles: z.array(institutionalRoleCodeSchema),
+  mfaRequired: z.boolean(),
+  mfaEnrolled: z.boolean(),
+  isUnder18: z.boolean(),
+  guardianName: z.string().max(120).nullable(),
+  guardianEmail: emailSchema.nullable(),
+  guardianConsentStatus: guardianConsentStatusSchema,
+  lastLoginAtUtc: isoDateTimeUtcSchema.nullable(),
+  invitationExpiresAtUtc: isoDateTimeUtcSchema.nullable(),
+  createdAtUtc: isoDateTimeUtcSchema,
+  updatedAtUtc: isoDateTimeUtcSchema,
+});
+export type InstitutionalUserDtoInput = z.infer<
+  typeof institutionalUserDtoSchema
+>;
+
+/** `GET /institution/users` page (cursor = last row's user id). */
+export const institutionalUserListDtoSchema = z.object({
+  items: z.array(institutionalUserDtoSchema),
+  ...cursorPaginationMetaSchema.shape,
+});
+export type InstitutionalUserListDtoInput = z.infer<
+  typeof institutionalUserListDtoSchema
+>;
+
+/**
+ * Initial roles for a new institutional user (FR-038). STUDENT is mutually
+ * exclusive with staff/admin roles (FR-046); the assign/revoke endpoint that
+ * changes roles later is F-14.
+ */
+export const initialRolesSchema = z
+  .array(institutionalRoleCodeSchema)
+  .min(1)
+  .max(5)
+  .refine((roles) => new Set(roles).size === roles.length, {
+    message: "initialRoles must not contain duplicates.",
+  })
+  .refine(
+    (roles) => !(roles.includes(RoleCode.STUDENT) && roles.length > 1),
+    {
+      message:
+        "STUDENT cannot be combined with staff/admin roles (FR-046).",
+    },
+  );
+
+export const createInstitutionalUserRequestDtoSchema = z.object({
+  fullName: fullNameSchema,
+  email: emailSchema,
+  institutionalIdNumber: institutionalIdNumberSchema,
+  primaryDepartmentId: uuidSchema.nullable().optional(),
+  initialRoles: initialRolesSchema,
+  isUnder18: z.boolean().default(false),
+  guardianName: fullNameSchema.nullable().optional(),
+  guardianEmail: emailSchema.nullable().optional(),
+  guardianConsentStatus: guardianConsentStatusSchema.optional(),
+});
+export type CreateInstitutionalUserRequestDtoInput = z.infer<
+  typeof createInstitutionalUserRequestDtoSchema
+>;
+
+/** `POST /institution/users/{id}/recovery-assist` actions (FR-044). */
+export const recoveryAssistActionSchema = z.enum([
+  "PASSWORD_RESET",
+  "CLEAR_LOCKOUT",
+  "RESEND_INVITATION",
+]);
+export type RecoveryAssistAction = z.infer<typeof recoveryAssistActionSchema>;
+
+export const recoveryAssistResultDtoSchema = z.object({
+  userId: uuidSchema,
+  accountStatus: userAccountStatusSchema,
+  actionTaken: z.enum([
+    "PASSWORD_RESET_EMAIL_QUEUED",
+    "LOCKOUT_CLEARED",
+    "INVITATION_RESENT",
+  ]),
+  expiresAtUtc: isoDateTimeUtcSchema.nullable(),
+});
+export type RecoveryAssistResultDtoInput = z.infer<
+  typeof recoveryAssistResultDtoSchema
+>;

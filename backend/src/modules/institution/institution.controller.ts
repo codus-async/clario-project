@@ -9,6 +9,7 @@ import {
   getValidatedQuery,
 } from "../../middleware/request-validation.js";
 import type { InstitutionService } from "./institution.service.js";
+import type { InstitutionUserService } from "./institution-user.service.js";
 import type { InstitutionActor } from "./institution.types.js";
 import type {
   AcademicSessionIdParams,
@@ -29,9 +30,16 @@ import type {
   UpdateProgrammeBody,
   UpdateTimezoneBody,
 } from "./schemas/institution-structure.schemas.js";
+import type {
+  CreateInstitutionUserBody,
+  InstitutionUserIdParams,
+  ListInstitutionUsersQuery,
+  RecoveryAssistBody,
+  UpdateInstitutionUserBody,
+} from "./schemas/institution-users.schemas.js";
 
 /**
- * F-09–F-12 institution structure controller (REST §4.1 Module B). The PEP
+ * F-09–F-13 institution controller (REST §4.1 Module B). The PEP
  * has already enforced session + verified MFA + tenant + subscription gates;
  * this layer additionally requires the INSTITUTIONAL_ADMIN active role and
  * always addresses the session's own tenant (BR-01) — no path or body field
@@ -64,6 +72,11 @@ export interface InstitutionController {
   listAcademicSessions: RequestHandler;
   createAcademicSession: RequestHandler;
   changeAcademicSessionStatus: RequestHandler;
+  listUsers: RequestHandler;
+  createUser: RequestHandler;
+  updateUser: RequestHandler;
+  deactivateUser: RequestHandler;
+  recoveryAssist: RequestHandler;
 }
 
 interface IaScope {
@@ -87,7 +100,7 @@ function requireInstitutionalAdmin(req: Request): IaScope {
   ) {
     throw new AppError(
       ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
-      "Institution structure routes require an active INSTITUTIONAL_ADMIN role (F-09–F-12).",
+      "Institution routes require an active INSTITUTIONAL_ADMIN role (F-09–F-13).",
     );
   }
   return {
@@ -103,8 +116,10 @@ function requireInstitutionalAdmin(req: Request): IaScope {
 
 export function createInstitutionController(deps: {
   institutionService: InstitutionService;
+  institutionUserService: InstitutionUserService;
 }): InstitutionController {
   const service = deps.institutionService;
+  const userService = deps.institutionUserService;
 
   const getProfile: RequestHandler = async (req, res) => {
     const scope = requireInstitutionalAdmin(req);
@@ -214,6 +229,46 @@ export function createInstitutionController(deps: {
     );
   };
 
+  const listUsers: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const query = getValidatedQuery<ListInstitutionUsersQuery>(req);
+    res.status(200).json(await userService.listUsers({ ...scope, query }));
+  };
+
+  const createUser: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const body = getValidatedBody<CreateInstitutionUserBody>(req);
+    res.status(201).json(await userService.createUser({ ...scope, body }));
+  };
+
+  const updateUser: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const { user_id } = getValidatedParams<InstitutionUserIdParams>(req);
+    const body = getValidatedBody<UpdateInstitutionUserBody>(req);
+    res
+      .status(200)
+      .json(await userService.updateUser({ ...scope, userId: user_id, body }));
+  };
+
+  const deactivateUser: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const { user_id } = getValidatedParams<InstitutionUserIdParams>(req);
+    res
+      .status(200)
+      .json(await userService.deactivateUser({ ...scope, userId: user_id }));
+  };
+
+  const recoveryAssist: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const { user_id } = getValidatedParams<InstitutionUserIdParams>(req);
+    const body = getValidatedBody<RecoveryAssistBody>(req);
+    res
+      .status(200)
+      .json(
+        await userService.recoveryAssist({ ...scope, userId: user_id, body }),
+      );
+  };
+
   return {
     getProfile,
     updateTimezone,
@@ -229,5 +284,10 @@ export function createInstitutionController(deps: {
     listAcademicSessions,
     createAcademicSession,
     changeAcademicSessionStatus,
+    listUsers,
+    createUser,
+    updateUser,
+    deactivateUser,
+    recoveryAssist,
   };
 }

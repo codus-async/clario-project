@@ -14,6 +14,7 @@ import {
 import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
+  INSTITUTIONAL_USER_INVITATION_EVENT,
   PLATFORM_ADMIN_INVITATION_EVENT,
   SUBSCRIPTION_STATUS_CHANGED_EVENT,
 } from "../../../infrastructure/outbox/outbox-events.js";
@@ -224,6 +225,43 @@ describe("EmailTemplateRenderer (F-71)", () => {
       `https://clario.example.edu/activate?token=${encodeURIComponent(RAW_TOKEN)}`,
     );
     expect(message.eventType).toBe(PLATFORM_ADMIN_INVITATION_EVENT);
+  });
+
+  it("decrypts the F-13 institutional user invitation token and renders an activation link", () => {
+    const cipher = new PayloadCipher(KEY);
+    const renderer = new EmailTemplateRenderer({
+      cipher,
+      appBaseUrl: "https://clario.example.edu/",
+    });
+
+    const message = renderer.render({
+      id: EVENT_ID,
+      institutionId: "11111111-1111-4111-8111-111111111111",
+      eventType: INSTITUTIONAL_USER_INVITATION_EVENT,
+      aggregateType: "user",
+      aggregateId: USER_ID,
+      payload: {
+        institution_id: "11111111-1111-4111-8111-111111111111",
+        institution_name: "Example University",
+        email: "adaeze@example.edu",
+        full_name: "Adaeze Okafor",
+        token_encrypted: cipher.encrypt(
+          RAW_TOKEN,
+          `${USER_ID}|${INSTITUTIONAL_USER_INVITATION_EVENT}`,
+        ),
+        expires_at_utc: "2027-01-04T05:00:00.000Z",
+        mfa_required: true,
+      },
+      createdAt: new Date("2027-01-01T05:00:00.000Z"),
+    });
+
+    expect(message.to).toBe("adaeze@example.edu");
+    expect(message.subject).toContain("Example University");
+    expect(message.text).toContain("multi-factor authentication");
+    expect(message.text).toContain(
+      `https://clario.example.edu/activate?token=${encodeURIComponent(RAW_TOKEN)}`,
+    );
+    expect(message.eventType).toBe(INSTITUTIONAL_USER_INVITATION_EVENT);
   });
 
   it("renders the F-03/F-04 subscription status notification", () => {

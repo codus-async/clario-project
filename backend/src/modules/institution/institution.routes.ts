@@ -25,14 +25,22 @@ import {
   updateProgrammeBodySchema,
   updateTimezoneBodySchema,
 } from "./schemas/institution-structure.schemas.js";
+import {
+  createInstitutionUserBodySchema,
+  deactivateInstitutionUserBodySchema,
+  institutionUserIdParamsSchema,
+  listInstitutionUsersQuerySchema,
+  recoveryAssistBodySchema,
+  updateInstitutionUserBodySchema,
+} from "./schemas/institution-users.schemas.js";
 
 /**
- * F-09–F-12 institution structure routes (REST §4.1 Module B), mounted at
+ * F-09–F-13 institution routes (REST §4.1 Module B), mounted at
  * `/api/v1/institution` after the F-66 PEP (session, verified MFA, tenant,
  * subscription and confidentiality gates; each prefix is explicitly
  * classified non-confidential). The controller additionally requires the
  * INSTITUTIONAL_ADMIN role. No DELETE route anywhere: entities retire by
- * archive, sessions by closing.
+ * archive, sessions by closing, users by deactivation.
  */
 export function createInstitutionRouter(
   controller: InstitutionController,
@@ -113,6 +121,35 @@ export function createInstitutionRouter(
     createParamsValidator(academicSessionIdParamsSchema),
     createBodyValidator(changeAcademicSessionStatusBodySchema),
     controller.changeAcademicSessionStatus,
+  );
+
+  router.get(
+    "/users",
+    createQueryValidator(listInstitutionUsersQuerySchema),
+    controller.listUsers,
+  );
+  router.post(
+    "/users",
+    createBodyValidator(createInstitutionUserBodySchema),
+    controller.createUser,
+  );
+  router.patch(
+    "/users/:user_id",
+    createParamsValidator(institutionUserIdParamsSchema),
+    createBodyValidator(updateInstitutionUserBodySchema),
+    controller.updateUser,
+  );
+  router.post(
+    "/users/:user_id/deactivate",
+    createParamsValidator(institutionUserIdParamsSchema),
+    createBodyValidator(deactivateInstitutionUserBodySchema),
+    controller.deactivateUser,
+  );
+  router.post(
+    "/users/:user_id/recovery-assist",
+    createParamsValidator(institutionUserIdParamsSchema),
+    createBodyValidator(recoveryAssistBodySchema),
+    controller.recoveryAssist,
   );
 
   return router;

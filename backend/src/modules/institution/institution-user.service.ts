@@ -1,0 +1,1391 @@
+import {
+  GuardianConsentStatus,
+  MANDATORY_MFA_ROLES,
+  RoleCode,
+  UserAccountStatus,
+  type InstitutionalRoleCode,
+} from "@clario/shared-contracts";
+
+import {
+  Prisma,
+  type guardian_consent_status_enum,
+  type role_code_enum,
+  type user_account_status_enum,
+} from "../../generated/prisma/client.js";
+
+import { AppError } from "../../errors/app-error.js";
+import { ERROR_CODES } from "../../errors/error-codes.js";
+import {
+  AUDIT_ACTIONS,
+  type AuditStateSnapshot,
+} from "../../infrastructure/audit/audit-writer.js";
+import { baseLogger } from "../../infrastructure/logging/logger.js";
+import {
+  AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+  INSTITUTIONAL_USER_INVITATION_EVENT,
+} from "../../infrastructure/outbox/outbox-events.js";
+import {
+  generateSingleUseToken,
+  hashSingleUseToken,
+} from "../auth/auth.token.js";
+import type { InstitutionDependencies } from "./deps.js";
+import type { InstitutionActor } from "./institution.types.js";
+import {
+  serializeInstitutionUser,
+  type InstitutionUserRow,
+  type InstitutionUserWire,
+} from "./institution-user.serializer.js";
+import type {
+  CreateInstitutionUserCommand,
+  CreateInstitutionUserResult,
+  DeactivateInstitutionUserCommand,
+  DeactivateInstitutionUserResult,
+  ListInstitutionUsersCommand,
+  ListInstitutionUsersResult,
+  RecoveryAssistCommand,
+  RecoveryAssistResult,
+  UpdateInstitutionUserCommand,
+  UpdateInstitutionUserResult,
+} from "./institution-user.types.js";
+
+type Tx = Prisma.TransactionClient;
+
+/**
+ * F-13 institutional user lifecycle (REST §4.1 Module B, FR-038–FR-044).
+ *
+ * The IA's tenant comes from the session only (BR-01); `users` and
+ * `user_sessions` are not RLS-protected, so every query here filters by the
+ * session's `institution_id` explicitly, while role assignments, departments
+ * and the subscription run under forced RLS in the same tenant transaction.
+ * Every mutation appends its audit record in-transaction (BR-28) and every
+ * email leaves through the transactional outbox (F-71) — never inline.
+ *
+ * Approved Slice 3 defaults applied here: capacity counts ACTIVE + INVITED;
+ * duplicate emails are rejected across **all** accounts (login resolves an
+ * email across tenants, F-05 precedent); self- and last-active-IA
+ * deactivation are blocked; under-18 guardian consent is recorded, never
+ * blocking (OD-22); an institution with no subscription row is bound only
+ * by the 5,000 ceiling (F-03 precedent).
+ */
+
+/** Invitation lifetime, matching the F-01/F-05 invitations (FR-040). */
+const INVITATION_TTL_MS = 72 * 60 * 60 * 1000;
+
+/** MVP ceiling of users per institution (FR-039, SCA-02). */
+export const INSTITUTION_USER_CEILING = 5000;
+
+/** Reason recorded on sessions revoked by an F-13 deactivation (FR-043). */
+const DEACTIVATED_REVOKE_REASON = "INSTITUTIONAL_USER_DEACTIVATED";
+
+const USER_SELECT = {
+  id: true,
+  institution_id: true,
+  full_name: true,
+  email: true,
+  institutional_id_number: true,
+  primary_department_id: true,
+  account_status: true,
+  is_under_18: true,
+  guardian_name: true,
+  guardian_email: true,
+  guardian_consent_status: true,
+  mfa_required: true,
+  mfa_enrolled: true,
+  last_login_at: true,
+  invitation_expires_at: true,
+  created_at: true,
+  updated_at: true,
+} as const;
+
+/** Directory role order: enum declaration order, platform admin excluded. */
+const ROLE_ORDER: InstitutionalRoleCode[] = [
+  RoleCode.INSTITUTIONAL_ADMIN,
+  RoleCode.PROJECT_COORDINATOR,
+  RoleCode.PROJECT_SUPERVISOR,
+  RoleCode.PROJECT_EXAMINER,
+  RoleCode.STUDENT,
+];
+
+function validationError(field: string, message: string): AppError {
+  return new AppError(ERROR_CODES.VALIDATION_ERROR, message, [
+    { field, message },
+  ]);
+}
+
+function userNotFound(): AppError {
+  return new AppError(
+    ERROR_CODES.RESOURCE_NOT_FOUND,
+    "Institutional user not found.",
+  );
+}
+
+function emailInUse(): AppError {
+  return validationError(
+    "email",
+    "An account with this email already exists.",
+  );
+}
+
+function institutionalIdInUse(): AppError {
+  return validationError(
+    "institutional_id_number",
+    "A user with this institutional ID already exists in the institution.",
+  );
+}
+
+/**
+ * The tenant is the session's institution (BR-01); the PEP-built context
+ * must agree, otherwise the request is denied before any query runs.
+ */
+function assertTenantScope(command: {
+  institutionId: string;
+  tenantContext: { institutionId: string | null; isPlatformAdmin: boolean };
+}): void {
+  if (
+    command.tenantContext.isPlatformAdmin ||
+    command.tenantContext.institutionId !== command.institutionId
+  ) {
+    throw new AppError(
+      ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
+      "Institution user routes operate on the session's own tenant only (BR-01).",
+    );
+  }
+}
+
+/**
+ * Collects every diagnostic string a `P2002` may carry (Prisma 7 driver
+ * adapter nests the database error), mirroring the institution service.
+ */
+function uniqueViolationHaystack(
+  error: Prisma.PrismaClientKnownRequestError,
+): string {
+  const meta = (error.meta ?? {}) as Record<string, unknown>;
+  const driverAdapterError = meta["driverAdapterError"] as
+    | Record<string, unknown>
+    | undefined;
+  const cause = driverAdapterError?.["cause"] as
+    | Record<string, unknown>
+    | undefined;
+  const rawTarget = meta["target"];
+  const target = Array.isArray(rawTarget)
+    ? rawTarget.map(String).join(",")
+    : String(rawTarget ?? "");
+
+  return [target, String(cause?.["originalMessage"] ?? ""), error.message]
+    .join(" ")
+    .toLowerCase();
+}
+
+/**
+ * Backstop for the service-level uniqueness pre-checks: a concurrent writer
+ * outside the advisory locks (e.g. F-01 onboarding) can still trip the DB
+ * citext uniques, which map to the same field errors.
+ */
+function uniqueViolationToFieldError(error: unknown): AppError | null {
+  if (
+    !(
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    )
+  ) {
+    return null;
+  }
+  const haystack = uniqueViolationHaystack(error);
+  if (
+    haystack.includes("institutional_id") ||
+    haystack.includes("idx_users_tenant_inst_id")
+  ) {
+    return institutionalIdInUse();
+  }
+  if (haystack.includes("email")) {
+    return emailInUse();
+  }
+  return null;
+}
+
+function userSnapshot(
+  row: InstitutionUserRow,
+): Record<string, AuditStateSnapshot> {
+  return {
+    full_name: row.full_name,
+    email: row.email,
+    institutional_id_number: row.institutional_id_number,
+    primary_department_id: row.primary_department_id,
+    account_status: row.account_status,
+    is_under_18: row.is_under_18,
+    guardian_name: row.guardian_name,
+    guardian_email: row.guardian_email,
+    guardian_consent_status: row.guardian_consent_status,
+    mfa_required: row.mfa_required,
+  };
+}
+
+interface GuardianState {
+  isUnder18: boolean;
+  guardianName: string | null;
+  guardianEmail: string | null;
+  guardianConsentStatus: GuardianConsentStatus;
+}
+
+/**
+ * Guardian-consent consistency (FR-041, record-only per OD-22): adults carry
+ * no guardian data and `NOT_REQUIRED_ADULT`; under-18 users default to
+ * `PENDING_VERIFICATION` and may record guardian details whenever known.
+ * Nothing here blocks creation or activation.
+ */
+function resolveGuardianState(input: {
+  isUnder18: boolean;
+  guardianName: string | null;
+  guardianEmail: string | null;
+  guardianConsentStatus: GuardianConsentStatus | undefined;
+}): GuardianState {
+  if (!input.isUnder18) {
+    if (
+      input.guardianConsentStatus !== undefined &&
+      input.guardianConsentStatus !== GuardianConsentStatus.NOT_REQUIRED_ADULT
+    ) {
+      throw validationError(
+        "guardian_consent_status",
+        "guardian_consent_status must be NOT_REQUIRED_ADULT when is_under_18 is false.",
+      );
+    }
+    if (input.guardianName !== null) {
+      throw validationError(
+        "guardian_name",
+        "guardian_name is only recorded for under-18 users (FR-041).",
+      );
+    }
+    if (input.guardianEmail !== null) {
+      throw validationError(
+        "guardian_email",
+        "guardian_email is only recorded for under-18 users (FR-041).",
+      );
+    }
+    return {
+      isUnder18: false,
+      guardianName: null,
+      guardianEmail: null,
+      guardianConsentStatus: GuardianConsentStatus.NOT_REQUIRED_ADULT,
+    };
+  }
+  const consent =
+    input.guardianConsentStatus ??
+    GuardianConsentStatus.PENDING_VERIFICATION;
+  if (consent === GuardianConsentStatus.NOT_REQUIRED_ADULT) {
+    throw validationError(
+      "guardian_consent_status",
+      "guardian_consent_status cannot be NOT_REQUIRED_ADULT when is_under_18 is true (FR-041).",
+    );
+  }
+  return {
+    isUnder18: true,
+    guardianName: input.guardianName,
+    guardianEmail: input.guardianEmail,
+    guardianConsentStatus: consent,
+  };
+}
+
+export interface InstitutionUserServiceDeps {
+  dependencies: InstitutionDependencies;
+}
+
+export class InstitutionUserService {
+  private readonly deps: InstitutionDependencies;
+
+  constructor(deps: InstitutionUserServiceDeps) {
+    this.deps = deps.dependencies;
+  }
+
+  private async audit(
+    tx: Tx,
+    input: {
+      institutionId: string;
+      actor: InstitutionActor;
+      actionCode: (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
+      targetEntityId: string;
+      previousState?: Record<string, AuditStateSnapshot>;
+      resultingState?: Record<string, AuditStateSnapshot>;
+    },
+  ): Promise<void> {
+    await this.deps.auditWriter.appendAuditRecord(tx, {
+      institutionId: input.institutionId,
+      programmeId: null,
+      academicSessionId: null,
+      actorUserId: input.actor.userId,
+      actorRole: input.actor.activeRole,
+      actorIp: input.actor.ip,
+      actionCode: input.actionCode,
+      targetEntityType: "users",
+      targetEntityId: input.targetEntityId,
+      ...(input.previousState !== undefined
+        ? { previousState: input.previousState }
+        : {}),
+      ...(input.resultingState !== undefined
+        ? { resultingState: input.resultingState }
+        : {}),
+      outcome: "SUCCESS",
+    });
+  }
+
+  /**
+   * Transaction-scoped advisory lock serializing one institution's user
+   * lifecycle mutations, so the capacity count (FR-039) and the
+   * last-active-IA check cannot race a concurrent create/deactivate.
+   */
+  private async acquireLifecycleLock(
+    tx: Tx,
+    institutionId: string,
+  ): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`clario:institution-users:${institutionId}`}))`;
+  }
+
+  /**
+   * Serializes writers of one email across tenants: the DB unique is only
+   * per-institution (plus platform admins), but login resolves email
+   * globally, so F-13 enforces global uniqueness under this lock.
+   */
+  private async acquireEmailLock(tx: Tx, email: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`clario:user-email:${email.toLowerCase()}`}))`;
+  }
+
+  private async requireUser(
+    tx: Tx,
+    institutionId: string,
+    userId: string,
+  ): Promise<InstitutionUserRow> {
+    const row = await tx.users.findFirst({
+      where: {
+        id: userId,
+        institution_id: institutionId,
+        is_platform_admin: false,
+      },
+      select: USER_SELECT,
+    });
+    if (row === null) {
+      throw userNotFound();
+    }
+    return row;
+  }
+
+  private async requireInstitutionName(
+    tx: Tx,
+    institutionId: string,
+  ): Promise<string> {
+    const row = await tx.institutions.findUnique({
+      where: { id: institutionId },
+      select: { name: true },
+    });
+    if (row === null) {
+      throw new AppError(
+        ERROR_CODES.RESOURCE_NOT_FOUND,
+        "Institution not found.",
+      );
+    }
+    return row.name;
+  }
+
+  /**
+   * A primary department must belong to the tenant and be ACTIVE — a user
+   * cannot be affiliated to another institution's department (BR-01) or to
+   * an archived one. Returns the department name for the wire shape.
+   */
+  private async assertDepartmentUsable(
+    tx: Tx,
+    institutionId: string,
+    departmentId: string,
+  ): Promise<string> {
+    const department = await tx.departments.findFirst({
+      where: { id: departmentId, institution_id: institutionId },
+      select: { name: true, status: true },
+    });
+    if (department === null) {
+      throw validationError(
+        "primary_department_id",
+        "primary_department_id does not reference a department in this institution.",
+      );
+    }
+    if (department.status !== "ACTIVE") {
+      throw validationError(
+        "primary_department_id",
+        "primary_department_id references an archived department.",
+      );
+    }
+    return department.name;
+  }
+
+  private async rolesForUsers(
+    tx: Tx,
+    institutionId: string,
+    userIds: string[],
+  ): Promise<Map<string, InstitutionalRoleCode[]>> {
+    const roles = new Map<string, InstitutionalRoleCode[]>();
+    if (userIds.length === 0) {
+      return roles;
+    }
+    const assignments = await tx.user_role_assignments.findMany({
+      where: {
+        institution_id: institutionId,
+        user_id: { in: userIds },
+        status: "ACTIVE",
+      },
+      select: { user_id: true, role_code: true },
+    });
+    for (const assignment of assignments) {
+      const list = roles.get(assignment.user_id) ?? [];
+      list.push(assignment.role_code as InstitutionalRoleCode);
+      roles.set(assignment.user_id, list);
+    }
+    for (const list of roles.values()) {
+      list.sort(
+        (a, b) => ROLE_ORDER.indexOf(a) - ROLE_ORDER.indexOf(b),
+      );
+    }
+    return roles;
+  }
+
+  private async departmentNames(
+    tx: Tx,
+    institutionId: string,
+    departmentIds: string[],
+  ): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    if (departmentIds.length === 0) {
+      return names;
+    }
+    const rows = await tx.departments.findMany({
+      where: { institution_id: institutionId, id: { in: departmentIds } },
+      select: { id: true, name: true },
+    });
+    for (const row of rows) {
+      names.set(row.id, row.name);
+    }
+    return names;
+  }
+
+  private async serializeOne(
+    tx: Tx,
+    institutionId: string,
+    row: InstitutionUserRow,
+  ): Promise<InstitutionUserWire> {
+    const roles = await this.rolesForUsers(tx, institutionId, [row.id]);
+    const names =
+      row.primary_department_id === null
+        ? new Map<string, string>()
+        : await this.departmentNames(tx, institutionId, [
+            row.primary_department_id,
+          ]);
+    return serializeInstitutionUser(row, {
+      roles: roles.get(row.id) ?? [],
+      primaryDepartmentName:
+        row.primary_department_id === null
+          ? null
+          : (names.get(row.primary_department_id) ?? null),
+    });
+  }
+
+  /**
+   * Records the invitation email on the outbox (FR-040). Only the token
+   * digest is stored on the user (by the caller); the raw token travels as
+   * an encrypted envelope bound to the user and event type (F-71), exactly
+   * like the F-01/F-05 invitations.
+   */
+  private async enqueueInvitation(
+    tx: Tx,
+    input: {
+      institutionId: string;
+      institutionName: string;
+      userId: string;
+      email: string;
+      fullName: string;
+      rawToken: string;
+      expiresAt: Date;
+      mfaRequired: boolean;
+    },
+  ): Promise<void> {
+    const tokenEnvelope = this.deps.payloadCipher.encrypt(
+      input.rawToken,
+      `${input.userId}|${INSTITUTIONAL_USER_INVITATION_EVENT}`,
+    );
+    await tx.transactional_outbox_events.create({
+      data: {
+        institution_id: input.institutionId,
+        event_type: INSTITUTIONAL_USER_INVITATION_EVENT,
+        aggregate_type: "user",
+        aggregate_id: input.userId,
+        payload_jsonb: {
+          institution_id: input.institutionId,
+          institution_name: input.institutionName,
+          email: input.email,
+          full_name: input.fullName,
+          token_encrypted: tokenEnvelope,
+          expires_at_utc: input.expiresAt.toISOString(),
+          mfa_required: input.mfaRequired,
+        } satisfies Prisma.InputJsonObject,
+      },
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Directory (F-13 §D)
+  // -------------------------------------------------------------------------
+
+  /** `GET /institution/users` — search/filter by status, role, department. */
+  async listUsers(
+    command: ListInstitutionUsersCommand,
+  ): Promise<ListInstitutionUsersResult> {
+    assertTenantScope(command);
+    const { institutionId, query } = command;
+    return this.deps.runInTenantTransaction(
+      command.tenantContext,
+      async (tx) => {
+        const filters: Prisma.usersWhereInput[] = [
+          { institution_id: institutionId, is_platform_admin: false },
+        ];
+        if (query.status !== undefined) {
+          filters.push({
+            account_status: query.status as user_account_status_enum,
+          });
+        }
+        if (query.department_id !== undefined) {
+          filters.push({ primary_department_id: query.department_id });
+        }
+        if (query.search !== undefined) {
+          filters.push({
+            OR: [
+              { full_name: { contains: query.search, mode: "insensitive" } },
+              { email: { contains: query.search, mode: "insensitive" } },
+              {
+                institutional_id_number: {
+                  contains: query.search,
+                  mode: "insensitive",
+                },
+              },
+            ],
+          });
+        }
+        if (query.role !== undefined) {
+          const assignments = await tx.user_role_assignments.findMany({
+            where: {
+              institution_id: institutionId,
+              role_code: query.role as role_code_enum,
+              status: "ACTIVE",
+            },
+            select: { user_id: true },
+          });
+          filters.push({
+            id: { in: assignments.map((row) => row.user_id) },
+          });
+        }
+        if (query.cursor !== undefined) {
+          const cursorRow = await tx.users.findFirst({
+            where: {
+              id: query.cursor,
+              institution_id: institutionId,
+              is_platform_admin: false,
+            },
+            select: { id: true, full_name: true },
+          });
+          if (cursorRow === null) {
+            throw validationError(
+              "cursor",
+              "cursor does not reference a user in this institution.",
+            );
+          }
+          filters.push({
+            OR: [
+              { full_name: { gt: cursorRow.full_name } },
+              { full_name: cursorRow.full_name, id: { gt: cursorRow.id } },
+            ],
+          });
+        }
+
+        const rows = await tx.users.findMany({
+          where: { AND: filters },
+          orderBy: [{ full_name: "asc" }, { id: "asc" }],
+          take: query.limit + 1,
+          select: USER_SELECT,
+        });
+        const hasMore = rows.length > query.limit;
+        const page = hasMore ? rows.slice(0, query.limit) : rows;
+        const roles = await this.rolesForUsers(
+          tx,
+          institutionId,
+          page.map((row) => row.id),
+        );
+        const departmentIds = [
+          ...new Set(
+            page
+              .map((row) => row.primary_department_id)
+              .filter((id): id is string => id !== null),
+          ),
+        ];
+        const names = await this.departmentNames(
+          tx,
+          institutionId,
+          departmentIds,
+        );
+        const items = page.map((row) =>
+          serializeInstitutionUser(row, {
+            roles: roles.get(row.id) ?? [],
+            primaryDepartmentName:
+              row.primary_department_id === null
+                ? null
+                : (names.get(row.primary_department_id) ?? null),
+          }),
+        );
+        const last = page.at(-1) ?? null;
+        return {
+          items,
+          next_cursor: hasMore && last !== null ? last.id : null,
+          has_more: hasMore,
+          limit: query.limit,
+        };
+      },
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Create + invite (FR-038–FR-041, AC-F13-01/03)
+  // -------------------------------------------------------------------------
+
+  async createUser(
+    command: CreateInstitutionUserCommand,
+  ): Promise<CreateInstitutionUserResult> {
+    assertTenantScope(command);
+    const { institutionId, actor, body } = command;
+    const guardian = resolveGuardianState({
+      isUnder18: body.is_under_18,
+      guardianName: body.guardian_name ?? null,
+      guardianEmail: body.guardian_email ?? null,
+      guardianConsentStatus: body.guardian_consent_status,
+    });
+    const mfaRequired = body.initial_roles.some((role) =>
+      MANDATORY_MFA_ROLES.includes(role),
+    );
+
+    try {
+      return await this.deps.runInTenantTransaction(
+        command.tenantContext,
+        async (tx) => {
+          await this.acquireLifecycleLock(tx, institutionId);
+          await this.acquireEmailLock(tx, body.email);
+
+          // Capacity gate (FR-039, AC-F13-03): ACTIVE + INVITED against the
+          // contracted maximum, never above the 5,000 ceiling; no
+          // subscription row means the ceiling alone binds. Counted under
+          // the lifecycle lock so concurrent creates cannot overshoot.
+          const subscription =
+            await tx.institutional_subscriptions.findUnique({
+              where: { institution_id: institutionId },
+              select: { contracted_max_users: true },
+            });
+          const limit = Math.min(
+            subscription?.contracted_max_users ?? INSTITUTION_USER_CEILING,
+            INSTITUTION_USER_CEILING,
+          );
+          const countedUsers = await tx.users.count({
+            where: {
+              institution_id: institutionId,
+              account_status: {
+                in: [UserAccountStatus.ACTIVE, UserAccountStatus.INVITED],
+              },
+            },
+          });
+          if (countedUsers + 1 > limit) {
+            throw validationError(
+              "capacity",
+              `Institution user capacity reached: ${String(countedUsers)} of ${String(limit)} users (ACTIVE + INVITED). Creating another user would exceed the subscribed capacity or the 5,000 ceiling (FR-039).`,
+            );
+          }
+
+          const emailClash = await tx.users.findFirst({
+            where: { email: body.email },
+            select: { id: true },
+          });
+          if (emailClash !== null) {
+            throw emailInUse();
+          }
+          const idClash = await tx.users.findFirst({
+            where: {
+              institution_id: institutionId,
+              institutional_id_number: body.institutional_id_number,
+            },
+            select: { id: true },
+          });
+          if (idClash !== null) {
+            throw institutionalIdInUse();
+          }
+
+          const departmentId = body.primary_department_id ?? null;
+          const departmentName =
+            departmentId === null
+              ? null
+              : await this.assertDepartmentUsable(
+                  tx,
+                  institutionId,
+                  departmentId,
+                );
+          const institutionName = await this.requireInstitutionName(
+            tx,
+            institutionId,
+          );
+
+          const now = new Date();
+          const invitationExpiresAt = new Date(
+            now.getTime() + INVITATION_TTL_MS,
+          );
+          const rawToken = generateSingleUseToken();
+          const created = await tx.users.create({
+            data: {
+              institution_id: institutionId,
+              is_platform_admin: false,
+              full_name: body.full_name,
+              email: body.email,
+              institutional_id_number: body.institutional_id_number,
+              primary_department_id: departmentId,
+              account_status: UserAccountStatus.INVITED,
+              is_under_18: guardian.isUnder18,
+              guardian_name: guardian.guardianName,
+              guardian_email: guardian.guardianEmail,
+              guardian_consent_status:
+                guardian.guardianConsentStatus as guardian_consent_status_enum,
+              // IA / Coordinator initial roles require MFA from the start
+              // (FR-040, FR-048); activation preserves the flag.
+              mfa_required: mfaRequired,
+              invitation_token_hash: hashSingleUseToken(rawToken),
+              invitation_expires_at: invitationExpiresAt,
+              created_at: now,
+              updated_at: now,
+            },
+            select: USER_SELECT,
+          });
+
+          await tx.user_role_assignments.createMany({
+            data: body.initial_roles.map((role) => ({
+              institution_id: institutionId,
+              user_id: created.id,
+              role_code: role as role_code_enum,
+              assigned_by_user_id: actor.userId,
+            })),
+          });
+
+          await this.enqueueInvitation(tx, {
+            institutionId,
+            institutionName,
+            userId: created.id,
+            email: created.email,
+            fullName: created.full_name,
+            rawToken,
+            expiresAt: invitationExpiresAt,
+            mfaRequired,
+          });
+
+          await this.audit(tx, {
+            institutionId,
+            actor,
+            actionCode: AUDIT_ACTIONS.INSTITUTIONAL_USER_CREATED,
+            targetEntityId: created.id,
+            resultingState: {
+              ...userSnapshot(created),
+              roles: [...body.initial_roles],
+            },
+          });
+
+          return serializeInstitutionUser(created, {
+            roles: [...body.initial_roles].sort(
+              (a, b) => ROLE_ORDER.indexOf(a) - ROLE_ORDER.indexOf(b),
+            ),
+            primaryDepartmentName: departmentName,
+          });
+        },
+      );
+    } catch (error) {
+      const fieldError = uniqueViolationToFieldError(error);
+      if (fieldError !== null) {
+        throw fieldError;
+      }
+      throw error;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Profile update (FR-041, FR-042)
+  // -------------------------------------------------------------------------
+
+  async updateUser(
+    command: UpdateInstitutionUserCommand,
+  ): Promise<UpdateInstitutionUserResult> {
+    assertTenantScope(command);
+    const { institutionId, actor, userId, body } = command;
+
+    let staleIdentifiers: string[] = [];
+    try {
+      const wire = await this.deps.runInTenantTransaction(
+        command.tenantContext,
+        async (tx) => {
+          await this.acquireLifecycleLock(tx, institutionId);
+          if (body.email !== undefined) {
+            await this.acquireEmailLock(tx, body.email);
+          }
+          const existing = await this.requireUser(tx, institutionId, userId);
+
+          if (
+            body.email !== undefined &&
+            body.email.toLowerCase() !== existing.email.toLowerCase()
+          ) {
+            const clash = await tx.users.findFirst({
+              where: { email: body.email, id: { not: userId } },
+              select: { id: true },
+            });
+            if (clash !== null) {
+              throw emailInUse();
+            }
+          }
+          if (
+            body.institutional_id_number !== undefined &&
+            body.institutional_id_number.toLowerCase() !==
+              (existing.institutional_id_number ?? "").toLowerCase()
+          ) {
+            const clash = await tx.users.findFirst({
+              where: {
+                institution_id: institutionId,
+                institutional_id_number: body.institutional_id_number,
+                id: { not: userId },
+              },
+              select: { id: true },
+            });
+            if (clash !== null) {
+              throw institutionalIdInUse();
+            }
+          }
+          if (
+            body.primary_department_id !== undefined &&
+            body.primary_department_id !== null
+          ) {
+            await this.assertDepartmentUsable(
+              tx,
+              institutionId,
+              body.primary_department_id,
+            );
+          }
+
+          // Guardian merge: turning 18 clears guardian data by default;
+          // becoming under-18 defaults consent to PENDING_VERIFICATION.
+          // Explicitly supplied inconsistent fields still fail validation.
+          const turningAdult =
+            body.is_under_18 === false && existing.is_under_18;
+          const guardian = resolveGuardianState({
+            isUnder18: body.is_under_18 ?? existing.is_under_18,
+            guardianName:
+              body.guardian_name !== undefined
+                ? body.guardian_name
+                : turningAdult
+                  ? null
+                  : existing.guardian_name,
+            guardianEmail:
+              body.guardian_email !== undefined
+                ? body.guardian_email
+                : turningAdult
+                  ? null
+                  : existing.guardian_email,
+            guardianConsentStatus:
+              body.guardian_consent_status ??
+              (turningAdult
+                ? GuardianConsentStatus.NOT_REQUIRED_ADULT
+                : (existing.guardian_consent_status as GuardianConsentStatus)),
+          });
+
+          const emailChanged =
+            body.email !== undefined &&
+            body.email.toLowerCase() !== existing.email.toLowerCase();
+          const institutionalIdChanged =
+            body.institutional_id_number !== undefined &&
+            body.institutional_id_number.toLowerCase() !==
+              (existing.institutional_id_number ?? "").toLowerCase();
+          staleIdentifiers = [
+            ...(emailChanged ? [existing.email] : []),
+            ...(institutionalIdChanged &&
+            existing.institutional_id_number !== null
+              ? [existing.institutional_id_number]
+              : []),
+          ];
+
+          const now = new Date();
+          const reissueInvitation =
+            emailChanged &&
+            existing.account_status === UserAccountStatus.INVITED;
+          const rawToken = reissueInvitation
+            ? generateSingleUseToken()
+            : null;
+          const invitationExpiresAt =
+            rawToken === null
+              ? null
+              : new Date(now.getTime() + INVITATION_TTL_MS);
+
+          const updated = await tx.users.update({
+            where: { id: userId },
+            data: {
+              ...(body.full_name !== undefined
+                ? { full_name: body.full_name }
+                : {}),
+              ...(body.email !== undefined ? { email: body.email } : {}),
+              ...(body.institutional_id_number !== undefined
+                ? { institutional_id_number: body.institutional_id_number }
+                : {}),
+              ...(body.primary_department_id !== undefined
+                ? { primary_department_id: body.primary_department_id }
+                : {}),
+              is_under_18: guardian.isUnder18,
+              guardian_name: guardian.guardianName,
+              guardian_email: guardian.guardianEmail,
+              guardian_consent_status:
+                guardian.guardianConsentStatus as guardian_consent_status_enum,
+              // An email change invalidates credentials addressed to the old
+              // mailbox: any outstanding reset link dies, and an INVITED
+              // user's invitation is reissued to the new address (the old
+              // activation link stops working).
+              ...(emailChanged
+                ? {
+                    password_reset_token_hash: null,
+                    password_reset_expires_at: null,
+                  }
+                : {}),
+              ...(rawToken !== null && invitationExpiresAt !== null
+                ? {
+                    invitation_token_hash: hashSingleUseToken(rawToken),
+                    invitation_expires_at: invitationExpiresAt,
+                  }
+                : {}),
+              updated_at: now,
+            },
+            select: USER_SELECT,
+          });
+
+          if (rawToken !== null && invitationExpiresAt !== null) {
+            const institutionName = await this.requireInstitutionName(
+              tx,
+              institutionId,
+            );
+            await this.enqueueInvitation(tx, {
+              institutionId,
+              institutionName,
+              userId,
+              email: updated.email,
+              fullName: updated.full_name,
+              rawToken,
+              expiresAt: invitationExpiresAt,
+              mfaRequired: updated.mfa_required,
+            });
+          }
+
+          await this.audit(tx, {
+            institutionId,
+            actor,
+            actionCode: AUDIT_ACTIONS.INSTITUTIONAL_USER_UPDATED,
+            targetEntityId: userId,
+            previousState: userSnapshot(existing),
+            resultingState: {
+              ...userSnapshot(updated),
+              invitation_reissued: reissueInvitation,
+            },
+          });
+
+          return this.serializeOne(tx, institutionId, updated);
+        },
+      );
+      // Lockout counters keyed by the old login identifiers are stale.
+      await this.clearLockoutIdentifiers(staleIdentifiers, actor.ip, false);
+      return wire;
+    } catch (error) {
+      const fieldError = uniqueViolationToFieldError(error);
+      if (fieldError !== null) {
+        throw fieldError;
+      }
+      throw error;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Deactivate (FR-043, AC-F13-02)
+  // -------------------------------------------------------------------------
+
+  async deactivateUser(
+    command: DeactivateInstitutionUserCommand,
+  ): Promise<DeactivateInstitutionUserResult> {
+    assertTenantScope(command);
+    const { institutionId, actor, userId } = command;
+    if (userId === actor.userId) {
+      throw validationError(
+        "user_id",
+        "Institutional Admins cannot deactivate their own account (F-13).",
+      );
+    }
+
+    const { wire, revokedSessionIds } =
+      await this.deps.runInTenantTransaction(
+        command.tenantContext,
+        async (tx) => {
+          await this.acquireLifecycleLock(tx, institutionId);
+          const target = await this.requireUser(tx, institutionId, userId);
+          if (target.account_status === UserAccountStatus.DEACTIVATED) {
+            throw validationError(
+              "user_id",
+              "Institutional user is already deactivated.",
+            );
+          }
+
+          if (target.account_status === UserAccountStatus.ACTIVE) {
+            const iaAssignments = await tx.user_role_assignments.findMany({
+              where: {
+                institution_id: institutionId,
+                role_code: RoleCode.INSTITUTIONAL_ADMIN as role_code_enum,
+                status: "ACTIVE",
+              },
+              select: { user_id: true },
+            });
+            const iaUserIds = iaAssignments.map((row) => row.user_id);
+            if (iaUserIds.includes(userId)) {
+              const activeIaCount = await tx.users.count({
+                where: {
+                  institution_id: institutionId,
+                  id: { in: iaUserIds },
+                  account_status: UserAccountStatus.ACTIVE,
+                },
+              });
+              if (activeIaCount <= 1) {
+                throw validationError(
+                  "user_id",
+                  "The last remaining active Institutional Admin cannot be deactivated.",
+                );
+              }
+            }
+          }
+
+          const sessions = await tx.user_sessions.findMany({
+            where: { user_id: userId, is_revoked: false },
+            select: { id: true },
+          });
+          if (sessions.length > 0) {
+            await tx.user_sessions.updateMany({
+              where: { user_id: userId, is_revoked: false },
+              data: {
+                is_revoked: true,
+                revoked_reason: DEACTIVATED_REVOKE_REASON,
+              },
+            });
+          }
+
+          // History is preserved (FR-043): only status and live credentials
+          // change — role assignments, submissions and audit rows stay.
+          const updated = await tx.users.update({
+            where: { id: userId },
+            data: {
+              account_status: UserAccountStatus.DEACTIVATED,
+              invitation_token_hash: null,
+              invitation_expires_at: null,
+              password_reset_token_hash: null,
+              password_reset_expires_at: null,
+              updated_at: new Date(),
+            },
+            select: USER_SELECT,
+          });
+
+          await this.audit(tx, {
+            institutionId,
+            actor,
+            actionCode: AUDIT_ACTIONS.INSTITUTIONAL_USER_DEACTIVATED,
+            targetEntityId: userId,
+            previousState: { account_status: target.account_status },
+            resultingState: {
+              account_status: updated.account_status,
+              revoked_session_count: sessions.length,
+            },
+          });
+
+          return {
+            wire: await this.serializeOne(tx, institutionId, updated),
+            revokedSessionIds: sessions.map((session) => session.id),
+          };
+        },
+      );
+
+    await this.dropRuntimeSessionState(revokedSessionIds);
+    return wire;
+  }
+
+  // -------------------------------------------------------------------------
+  // Recovery assist (FR-044)
+  // -------------------------------------------------------------------------
+
+  async recoveryAssist(
+    command: RecoveryAssistCommand,
+  ): Promise<RecoveryAssistResult> {
+    assertTenantScope(command);
+    const { institutionId, actor, userId, body } = command;
+
+    // Resolve the target and the effective action first: CLEAR_LOCKOUT's
+    // real effect is in Redis, so it is applied (strictly) before the audit
+    // transaction records it; the email actions are transactional.
+    const target = await this.deps.runInTenantTransaction(
+      command.tenantContext,
+      (tx) => this.requireUser(tx, institutionId, userId),
+    );
+    if (target.account_status === UserAccountStatus.DEACTIVATED) {
+      throw validationError(
+        "user_id",
+        "Recovery assist is not available for a deactivated user.",
+      );
+    }
+    const action =
+      body.action ??
+      (target.account_status === UserAccountStatus.INVITED
+        ? "RESEND_INVITATION"
+        : "PASSWORD_RESET");
+    if (
+      action === "RESEND_INVITATION" &&
+      target.account_status !== UserAccountStatus.INVITED
+    ) {
+      throw validationError(
+        "action",
+        "RESEND_INVITATION only applies to an INVITED user; use PASSWORD_RESET for an active account.",
+      );
+    }
+    if (
+      action !== "RESEND_INVITATION" &&
+      target.account_status !== UserAccountStatus.ACTIVE
+    ) {
+      throw validationError(
+        "action",
+        `${action} only applies to an ACTIVE user; use RESEND_INVITATION for an invited account.`,
+      );
+    }
+
+    const identifiers = [
+      target.email,
+      ...(target.institutional_id_number !== null
+        ? [target.institutional_id_number]
+        : []),
+    ];
+
+    if (action === "CLEAR_LOCKOUT") {
+      await this.clearLockoutIdentifiers(identifiers, actor.ip, true);
+      await this.deps.runInTenantTransaction(
+        command.tenantContext,
+        async (tx) => {
+          await this.acquireLifecycleLock(tx, institutionId);
+          const current = await this.requireUser(tx, institutionId, userId);
+          if (current.account_status !== UserAccountStatus.ACTIVE) {
+            throw validationError(
+              "user_id",
+              "Recovery assist is not available for this user.",
+            );
+          }
+          await tx.users.update({
+            where: { id: userId },
+            data: {
+              failed_login_attempts: 0,
+              locked_until: null,
+              updated_at: new Date(),
+            },
+          });
+          await this.audit(tx, {
+            institutionId,
+            actor,
+            actionCode: AUDIT_ACTIONS.INSTITUTIONAL_USER_RECOVERY_ASSISTED,
+            targetEntityId: userId,
+            resultingState: {
+              action_taken: "LOCKOUT_CLEARED",
+              account_status: current.account_status,
+            },
+          });
+        },
+      );
+      return {
+        user_id: userId as RecoveryAssistResult["user_id"],
+        account_status: UserAccountStatus.ACTIVE,
+        action_taken: "LOCKOUT_CLEARED",
+        expires_at_utc: null,
+      };
+    }
+
+    const result = await this.deps.runInTenantTransaction(
+      command.tenantContext,
+      async (tx) => {
+        await this.acquireLifecycleLock(tx, institutionId);
+        const current = await this.requireUser(tx, institutionId, userId);
+        const now = new Date();
+        const rawToken = generateSingleUseToken();
+
+        if (action === "RESEND_INVITATION") {
+          if (current.account_status !== UserAccountStatus.INVITED) {
+            throw validationError(
+              "action",
+              "RESEND_INVITATION only applies to an INVITED user.",
+            );
+          }
+          const expiresAt = new Date(now.getTime() + INVITATION_TTL_MS);
+          await tx.users.update({
+            where: { id: userId },
+            data: {
+              invitation_token_hash: hashSingleUseToken(rawToken),
+              invitation_expires_at: expiresAt,
+              updated_at: now,
+            },
+          });
+          const institutionName = await this.requireInstitutionName(
+            tx,
+            institutionId,
+          );
+          await this.enqueueInvitation(tx, {
+            institutionId,
+            institutionName,
+            userId,
+            email: current.email,
+            fullName: current.full_name,
+            rawToken,
+            expiresAt,
+            mfaRequired: current.mfa_required,
+          });
+          await this.audit(tx, {
+            institutionId,
+            actor,
+            actionCode: AUDIT_ACTIONS.INSTITUTIONAL_USER_RECOVERY_ASSISTED,
+            targetEntityId: userId,
+            resultingState: {
+              action_taken: "INVITATION_RESENT",
+              account_status: current.account_status,
+              expires_at_utc: expiresAt.toISOString(),
+            },
+          });
+          return {
+            user_id: userId as RecoveryAssistResult["user_id"],
+            account_status: UserAccountStatus.INVITED,
+            action_taken: "INVITATION_RESENT" as const,
+            expires_at_utc: expiresAt.toISOString(),
+          };
+        }
+
+        // PASSWORD_RESET: same token + outbox shape as the self-service
+        // F-64 flow, so the existing reset endpoint and template apply.
+        if (current.account_status !== UserAccountStatus.ACTIVE) {
+          throw validationError(
+            "action",
+            "PASSWORD_RESET only applies to an ACTIVE user.",
+          );
+        }
+        const expiresAt = new Date(
+          now.getTime() + this.deps.passwordResetTokenTtlMinutes * 60_000,
+        );
+        await tx.users.update({
+          where: { id: userId },
+          data: {
+            password_reset_token_hash: hashSingleUseToken(rawToken),
+            password_reset_expires_at: expiresAt,
+            failed_login_attempts: 0,
+            locked_until: null,
+            updated_at: now,
+          },
+        });
+        const tokenEnvelope = this.deps.payloadCipher.encrypt(
+          rawToken,
+          `${userId}|${AUTH_PASSWORD_RESET_REQUESTED_EVENT}`,
+        );
+        await tx.transactional_outbox_events.create({
+          data: {
+            institution_id: institutionId,
+            event_type: AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+            aggregate_type: "user",
+            aggregate_id: userId,
+            payload_jsonb: {
+              email: current.email,
+              full_name: current.full_name,
+              token_encrypted: tokenEnvelope,
+              expires_at_utc: expiresAt.toISOString(),
+            } satisfies Prisma.InputJsonObject,
+          },
+        });
+        await this.audit(tx, {
+          institutionId,
+          actor,
+          actionCode: AUDIT_ACTIONS.INSTITUTIONAL_USER_RECOVERY_ASSISTED,
+          targetEntityId: userId,
+          resultingState: {
+            action_taken: "PASSWORD_RESET_EMAIL_QUEUED",
+            account_status: current.account_status,
+            expires_at_utc: expiresAt.toISOString(),
+          },
+        });
+        return {
+          user_id: userId as RecoveryAssistResult["user_id"],
+          account_status: UserAccountStatus.ACTIVE,
+          action_taken: "PASSWORD_RESET_EMAIL_QUEUED" as const,
+          expires_at_utc: expiresAt.toISOString(),
+        };
+      },
+    );
+
+    // A reset link is useless while the identifier stays locked out
+    // (SEC-05); clearing is best-effort here because the email is queued.
+    if (action === "PASSWORD_RESET") {
+      await this.clearLockoutIdentifiers(identifiers, actor.ip, false);
+    }
+    return result;
+  }
+
+  /**
+   * Clears the Redis login-lockout counters for the given login identifiers
+   * (email / institutional ID, lower-cased as login keys them). The shared
+   * IP window is never touched — `recordSuccess` deletes only the
+   * identifier dimension. Strict mode surfaces Redis failure as a retryable
+   * 503; best-effort mode logs and continues.
+   */
+  private async clearLockoutIdentifiers(
+    identifiers: string[],
+    actorIp: string | null,
+    strict: boolean,
+  ): Promise<void> {
+    for (const identifier of identifiers) {
+      try {
+        await this.deps.loginProtection.recordSuccess({
+          ip: actorIp ?? "unknown",
+          identifier: identifier.toLowerCase(),
+        });
+      } catch (error) {
+        if (strict) {
+          baseLogger.error(
+            { err: error, module: "institution" },
+            "Failed to clear login lockout during recovery assist",
+          );
+          throw new AppError(
+            ERROR_CODES.SERVICE_UNAVAILABLE,
+            "The login lockout could not be cleared. Please try again.",
+          );
+        }
+        baseLogger.warn(
+          { err: error, module: "institution" },
+          "Failed to clear stale login lockout counters",
+        );
+      }
+    }
+  }
+
+  private async dropRuntimeSessionState(
+    sessionIds: string[],
+  ): Promise<void> {
+    for (const sessionId of sessionIds) {
+      try {
+        await this.deps.sessionStore.delete(sessionId);
+      } catch (error) {
+        baseLogger.warn(
+          { err: error, module: "institution" },
+          "Failed to delete runtime session state after user deactivation",
+        );
+      }
+    }
+  }
+}
+
+/** Exported for tests. */
+export const INSTITUTIONAL_USER_INVITATION_EVENT_TYPE =
+  INSTITUTIONAL_USER_INVITATION_EVENT;
+export const INSTITUTIONAL_USER_INVITATION_TTL_MS = INVITATION_TTL_MS;

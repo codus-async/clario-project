@@ -4,6 +4,7 @@ import {
   AcademicEntityStatus,
   AcademicSessionStatus,
   AssessmentSubmissionStatus,
+  GuardianConsentStatus,
   ProjectLifecycleStatus,
   ProjectMilestoneState,
   ResultApprovalStatus,
@@ -11,9 +12,29 @@ import {
   SubscriptionStatus,
   TenantStatus,
   TopicProposalStatus,
+  UserAccountStatus,
 } from "../enums/contracts.js";
 
 export const roleCodeSchema = z.enum(RoleCode);
+
+/**
+ * Roles assignable inside one institution (F-13/F-14): every `RoleCode`
+ * except the tenant-less `PLATFORM_ADMIN`.
+ */
+export const institutionalRoleCodeSchema = z.enum([
+  RoleCode.INSTITUTIONAL_ADMIN,
+  RoleCode.PROJECT_COORDINATOR,
+  RoleCode.PROJECT_SUPERVISOR,
+  RoleCode.PROJECT_EXAMINER,
+  RoleCode.STUDENT,
+]);
+export type InstitutionalRoleCode = z.infer<
+  typeof institutionalRoleCodeSchema
+>;
+
+export const userAccountStatusSchema = z.enum(UserAccountStatus);
+
+export const guardianConsentStatusSchema = z.enum(GuardianConsentStatus);
 
 export const tenantStatusSchema = z.enum(TenantStatus);
 

@@ -116,6 +116,11 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       basis: "academic session administration (F-12, FR-034–FR-037)",
     },
     {
+      prefix: "/api/v1/institution/users",
+      classification: "non_confidential",
+      basis: "institutional user administration (F-13, FR-038–FR-044)",
+    },
+    {
       prefix: "/api/v1/billing",
       classification: "non_confidential",
       basis: "IA billing/export routes stay reachable (FR-244)",
