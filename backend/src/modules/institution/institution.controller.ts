@@ -8,6 +8,7 @@ import {
   getValidatedParams,
   getValidatedQuery,
 } from "../../middleware/request-validation.js";
+import { readBulkImportCsvText } from "./institution-user-import.upload.js";
 import type { InstitutionService } from "./institution.service.js";
 import type { InstitutionUserService } from "./institution-user.service.js";
 import type { InstitutionActor } from "./institution.types.js";
@@ -31,6 +32,7 @@ import type {
   UpdateTimezoneBody,
 } from "./schemas/institution-structure.schemas.js";
 import type {
+  BulkImportUsersQuery,
   CreateInstitutionUserBody,
   InstitutionUserIdParams,
   ListInstitutionUsersQuery,
@@ -74,6 +76,7 @@ export interface InstitutionController {
   changeAcademicSessionStatus: RequestHandler;
   listUsers: RequestHandler;
   createUser: RequestHandler;
+  bulkImportUsers: RequestHandler;
   updateUser: RequestHandler;
   deactivateUser: RequestHandler;
   recoveryAssist: RequestHandler;
@@ -241,6 +244,33 @@ export function createInstitutionController(deps: {
     res.status(201).json(await userService.createUser({ ...scope, body }));
   };
 
+  const bulkImportUsers: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const query = getValidatedQuery<BulkImportUsersQuery>(req);
+    const csvText = readBulkImportCsvText(req.file);
+    const report = await userService.bulkImportUsers({
+      ...scope,
+      csvText,
+      dryRun: query.dry_run,
+    });
+    if (query.dry_run) {
+      // Validation preview: a report either way, nothing was written.
+      res.status(200).json(report);
+      return;
+    }
+    if (!report.valid) {
+      // Atomic rejection: RFC 9457 envelope with the per-row report as the
+      // `import_report` extension member; nothing was imported.
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        "Bulk import rejected: one or more rows are invalid and no users were imported. See import_report for per-row errors.",
+        undefined,
+        { import_report: report },
+      );
+    }
+    res.status(201).json(report);
+  };
+
   const updateUser: RequestHandler = async (req, res) => {
     const scope = requireInstitutionalAdmin(req);
     const { user_id } = getValidatedParams<InstitutionUserIdParams>(req);
@@ -286,6 +316,7 @@ export function createInstitutionController(deps: {
     changeAcademicSessionStatus,
     listUsers,
     createUser,
+    bulkImportUsers,
     updateUser,
     deactivateUser,
     recoveryAssist,

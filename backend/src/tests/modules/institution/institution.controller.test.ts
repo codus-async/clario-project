@@ -9,12 +9,45 @@ import type { InstitutionUserService } from "../../../modules/institution/instit
 const INSTITUTION_ID = "11111111-1111-4111-8111-111111111111";
 const USER_ID = "22222222-2222-4222-8222-222222222222";
 
-function controllerWith(listUsers: ReturnType<typeof vi.fn>) {
+function controllerWith(
+  listUsers: ReturnType<typeof vi.fn>,
+  bulkImportUsers: ReturnType<typeof vi.fn> = vi.fn(),
+) {
   return createInstitutionController({
     institutionService: {} as InstitutionService,
-    institutionUserService: { listUsers } as unknown as InstitutionUserService,
+    institutionUserService: {
+      listUsers,
+      bulkImportUsers,
+    } as unknown as InstitutionUserService,
   });
 }
+
+function bulkImportRequest(activeRole: RoleCode, dryRun: boolean): Request {
+  const req = fakeRequest(activeRole) as unknown as Record<string, unknown>;
+  req["validatedQuery"] = { dry_run: dryRun };
+  req["file"] = {
+    originalname: "users.csv",
+    mimetype: "text/csv",
+    size: 12,
+    buffer: Buffer.from("a,b\n1,2\n"),
+  };
+  return req as unknown as Request;
+}
+
+const INVALID_REPORT = {
+  dry_run: false,
+  valid: false,
+  total_rows: 1,
+  valid_rows: 0,
+  error_rows: 1,
+  errors: [
+    { row: 2, field: "email", code: "INVALID_FORMAT", message: "bad" },
+  ],
+  capacity: { counted_users: 1, limit: 5000, requested_users: 1 },
+  import_id: null,
+  created_count: 0,
+  created_user_ids: [],
+};
 
 function fakeRequest(activeRole: RoleCode): Request {
   return {
@@ -102,5 +135,76 @@ describe("institution controller IA gate (F-13)", () => {
         query: { limit: 25 },
       }),
     );
+  });
+});
+
+
+describe("institution controller bulk import (F-13)", () => {
+  it("denies a non-IA active role before the import service runs", async () => {
+    const bulkImportUsers = vi.fn(async () => INVALID_REPORT);
+    const controller = controllerWith(vi.fn(), bulkImportUsers);
+    await expect(
+      controller.bulkImportUsers(
+        bulkImportRequest(RoleCode.PROJECT_SUPERVISOR, true),
+        fakeResponse(),
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({ code: "OUT_OF_ASSIGNMENT_SCOPE" });
+    expect(bulkImportUsers).not.toHaveBeenCalled();
+  });
+
+  it("returns 200 with the preview report for a dry run", async () => {
+    const bulkImportUsers = vi.fn(async () => ({
+      ...INVALID_REPORT,
+      dry_run: true,
+    }));
+    const controller = controllerWith(vi.fn(), bulkImportUsers);
+    const res = fakeResponse();
+    await controller.bulkImportUsers(
+      bulkImportRequest(RoleCode.INSTITUTIONAL_ADMIN, true),
+      res,
+      vi.fn(),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(bulkImportUsers).toHaveBeenCalledWith(
+      expect.objectContaining({ dryRun: true, institutionId: INSTITUTION_ID }),
+    );
+  });
+
+  it("rejects an invalid import as RFC 9457 with the import_report extension", async () => {
+    const bulkImportUsers = vi.fn(async () => INVALID_REPORT);
+    const controller = controllerWith(vi.fn(), bulkImportUsers);
+    await expect(
+      controller.bulkImportUsers(
+        bulkImportRequest(RoleCode.INSTITUTIONAL_ADMIN, false),
+        fakeResponse(),
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      status: 400,
+      extensions: { import_report: INVALID_REPORT },
+    });
+  });
+
+  it("returns 201 for a successful import", async () => {
+    const bulkImportUsers = vi.fn(async () => ({
+      ...INVALID_REPORT,
+      valid: true,
+      valid_rows: 1,
+      error_rows: 0,
+      errors: [],
+      import_id: "33333333-3333-4333-8333-333333333333",
+      created_count: 1,
+      created_user_ids: ["44444444-4444-4444-8444-444444444444"],
+    }));
+    const controller = controllerWith(vi.fn(), bulkImportUsers);
+    const res = fakeResponse();
+    await controller.bulkImportUsers(
+      bulkImportRequest(RoleCode.INSTITUTIONAL_ADMIN, false),
+      res,
+      vi.fn(),
+    );
+    expect(res.statusCode).toBe(201);
   });
 });

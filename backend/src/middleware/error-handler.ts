@@ -72,6 +72,7 @@ export const errorHandler: ErrorRequestHandler = (
         ...(error.fieldErrors
           ? { field_errors: error.fieldErrors }
           : {}),
+        ...(error.extensions ?? {}),
       },
     };
 

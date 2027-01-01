@@ -778,6 +778,7 @@ describe("evaluateConfidentiality (gate 4b)", () => {
       "/api/v1/institution/users/123",
       "/api/v1/institution/users/123/deactivate",
       "/api/v1/institution/users/123/recovery-assist",
+      "/api/v1/institution/users/bulk-import",
     ]) {
       expect(classifyRouteConfidentiality(path, OPTIONS)).toBe(
         "non_confidential",

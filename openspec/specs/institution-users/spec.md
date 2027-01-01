@@ -4,20 +4,22 @@
 
 Behavioral index for institutional user management (Clario F-13): the
 single-user lifecycle an Institutional Admin runs inside their own tenant —
-invite with initial roles under subscription capacity, profile and
-guardian-consent maintenance, deactivation with session revocation, and
-recovery assist. Bulk CSV import, role assign/revoke, coordinator
-appointments and supervisor records (F-13 bulk, F-14–F-16) are later Slice 3
-steps; the normative requirements live in `/docs`, this file records only
-what shipped.
+invite with initial roles under subscription capacity (individually or by
+atomic bulk CSV import with dry-run preview), profile and guardian-consent
+maintenance, deactivation with session revocation, and recovery assist.
+Role assign/revoke, coordinator appointments and supervisor records
+(F-14–F-16) are later Slice 3 steps; the normative requirements live in
+`/docs`, this file records only what shipped.
 
 ## Requirements
 
 ### Requirement: [FR-038] Institutional user creation with initial role
-The system SHALL let an Institutional Admin create an institutional user in
-their own institution with full name, email, institutional ID, optional
-primary department and one or more initial institutional roles (never
-PLATFORM_ADMIN; STUDENT never mixed with staff/admin roles), audited (BR-28).
+The system SHALL let an Institutional Admin create institutional users in
+their own institution individually or by atomic bulk CSV import (full name,
+email, institutional ID, optional primary department by code, one or more
+initial institutional roles — never PLATFORM_ADMIN, STUDENT never mixed with
+staff/admin roles), with a dry-run validation preview that writes nothing,
+audited (BR-28).
 
 #### Scenario: User created and invited (AC-F13-01)
 - **WHEN** an Institutional Admin within capacity creates a user
@@ -26,18 +28,40 @@ PLATFORM_ADMIN; STUDENT never mixed with staff/admin roles), audited (BR-28).
   and an `INSTITUTIONAL_USER_CREATED` audit entry is written in the same
   transaction
 
+#### Scenario: Valid CSV imported atomically (AC-F13-01)
+- **WHEN** an Institutional Admin within capacity uploads a valid CSV
+  (≤1,000 rows, ≤2 MiB) to `POST /institution/users/bulk-import`
+- **THEN** every user is created `INVITED` with initial role assignments,
+  one activation email per user is queued on the outbox, and one
+  `INSTITUTIONAL_USERS_BULK_IMPORTED` audit entry records the batch in the
+  same transaction
+
+#### Scenario: Dry-run preview and atomic rejection
+- **WHEN** the admin uploads with `?dry_run=true`, or confirms a file with
+  any invalid row (duplicate email/ID, unknown or archived department code,
+  incompatible roles, guardian inconsistency)
+- **THEN** a per-row error report with physical line numbers is returned
+  and no user, role, outbox or audit row is written
+
 _Source: `docs/clario_mvp_feature_specification1.md` §F-13 · FR-038 · AC-F13-01 · code: `backend/src/modules/institution`_
 
 ### Requirement: [FR-039] Subscription capacity gate
-The system SHALL reject user creation that would exceed the institution's
-contracted user capacity or the 5,000-user MVP ceiling, counting ACTIVE and
-INVITED users, race-safely under concurrent creates.
+The system SHALL reject user creation or bulk import that would exceed the
+institution's contracted user capacity or the 5,000-user MVP ceiling,
+counting ACTIVE and INVITED users, race-safely under concurrent creates and
+imports, with capacity assessed for the entire import batch.
 
 #### Scenario: Capacity boundary (AC-F13-03)
 - **WHEN** an institution is at its contracted capacity (or 5,000 users)
   and the Institutional Admin creates another user
 - **THEN** the request is rejected with a capacity validation error and no
   user, role, outbox or audit row is written
+
+#### Scenario: Batch capacity boundary (AC-F13-03)
+- **WHEN** importing the whole CSV would exceed contracted capacity (or
+  5,000 users), in dry-run or confirm mode
+- **THEN** the batch is rejected with a capacity error in the report and
+  nothing is imported
 
 _Source: `docs/clario_mvp_feature_specification1.md` §F-13 · FR-039 · AC-F13-03 · code: `backend/src/modules/institution`_
 

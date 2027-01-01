@@ -178,3 +178,43 @@ export const recoveryAssistBodySchema = z.strictObject({
   action: recoveryAssistActionSchema.optional(),
 });
 export type RecoveryAssistBody = z.infer<typeof recoveryAssistBodySchema>;
+
+/**
+ * `POST /institution/users/bulk-import` query (FR-038). Dry-run is a query
+ * flag, not a form field, so the multipart body carries exactly one file
+ * part and nothing else; the wizard's preview step is `?dry_run=true`, the
+ * confirm step repeats the upload without it (stateless, no server-side
+ * staging of uploaded personal data).
+ */
+export const bulkImportUsersQuerySchema = z.strictObject({
+  dry_run: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+});
+export type BulkImportUsersQuery = z.infer<typeof bulkImportUsersQuerySchema>;
+
+/**
+ * One parsed CSV data row, after cell-level decoding (pipe-separated roles,
+ * boolean flag, empty optional cells as null). Field rules are identical to
+ * single-create (`createInstitutionUserBodySchema`) except affiliation is a
+ * department *code* resolved by the service, and the institutional ID column
+ * is named `institutional_id` in the CSV contract.
+ */
+export const bulkImportUserRowSchema = z.strictObject({
+  full_name: fullNameSchema,
+  email: emailSchema("email"),
+  institutional_id: institutionalIdNumberSchema,
+  department_code: z
+    .string()
+    .trim()
+    .min(1, "department_code must not be empty when provided.")
+    .max(20, "department_code must be at most 20 characters.")
+    .nullable(),
+  initial_roles: initialRolesSchema,
+  is_under_18: z.boolean(),
+  guardian_name: guardianNameSchema.nullable(),
+  guardian_email: emailSchema("guardian_email").nullable(),
+  guardian_consent_status: guardianConsentStatusSchema.optional(),
+});
+export type BulkImportUserRow = z.infer<typeof bulkImportUserRowSchema>;

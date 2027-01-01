@@ -1102,3 +1102,290 @@ describe("tenant isolation (BR-01)", () => {
     ).rejects.toMatchObject({ code: "OUT_OF_ASSIGNMENT_SCOPE" });
   });
 });
+
+describe("bulk CSV import (FR-038, FR-039, AC-F13-01/03)", () => {
+  const BULK_HEADER =
+    "full_name,email,institutional_id,department_code,initial_roles,is_under_18,guardian_name,guardian_email,guardian_consent_status";
+
+  function bulkCsv(...rows: string[]): string {
+    return [BULK_HEADER, ...rows].join("\n");
+  }
+
+  async function institutionCounts(institutionId: string) {
+    const row = firstRow(
+      (
+        await sql.query<{ users: string; outbox: string; audit: string }>(
+          `SELECT
+             (SELECT count(*) FROM users WHERE institution_id = $1)::text AS users,
+             (SELECT count(*) FROM transactional_outbox_events WHERE institution_id = $1)::text AS outbox,
+             (SELECT count(*) FROM audit_logs WHERE institution_id = $1)::text AS audit`,
+          [institutionId],
+        )
+      ).rows,
+    );
+    return {
+      users: Number(row.users),
+      outbox: Number(row.outbox),
+      audit: Number(row.audit),
+    };
+  }
+
+  it("dry-run validates and creates nothing (no users, outbox or audit)", async () => {
+    const scope = await seedTenant("BLK1");
+    await seedDepartment(scope, "CSCB1");
+    const before = await institutionCounts(scope.institutionId);
+
+    const report = await service.bulkImportUsers({
+      ...scope,
+      dryRun: true,
+      csvText: bulkCsv(
+        "Adaeze Okafor,blk-adaeze@example.edu,STU/BLK/001,CSCB1,STUDENT,false,,,",
+        "Tunde Bello,blk-tunde@example.edu,STF/BLK/002,CSCB1,PROJECT_SUPERVISOR|PROJECT_EXAMINER,false,,,",
+      ),
+    });
+
+    expect(report).toMatchObject({
+      dry_run: true,
+      valid: true,
+      total_rows: 2,
+      valid_rows: 2,
+      error_rows: 0,
+      errors: [],
+      import_id: null,
+      created_count: 0,
+      capacity: { counted_users: 1, limit: 5000, requested_users: 2 },
+    });
+    expect(await institutionCounts(scope.institutionId)).toEqual(before);
+  });
+
+  it("imports a valid file atomically with roles, invitations and one batch audit", async () => {
+    const scope = await seedTenant("BLK2");
+    const departmentId = await seedDepartment(scope, "CSCB2");
+
+    const report = await service.bulkImportUsers({
+      ...scope,
+      dryRun: false,
+      csvText: bulkCsv(
+        "Adaeze Okafor,blk2-adaeze@example.edu,STU/BLK2/001,CSCB2,STUDENT,false,,,",
+        "Tunde Bello,blk2-tunde@example.edu,STF/BLK2/002,cscb2,PROJECT_SUPERVISOR|PROJECT_EXAMINER,false,,,",
+        "Admin Two,blk2-admin@example.edu,STF/BLK2/003,,INSTITUTIONAL_ADMIN,false,,,",
+        "Young One,blk2-young@example.edu,STU/BLK2/004,CSCB2,STUDENT,true,Mama One,mama-blk2@example.com,PENDING_VERIFICATION",
+      ),
+    });
+
+    expect(report.valid).toBe(true);
+    expect(report.created_count).toBe(4);
+    expect(report.created_user_ids).toHaveLength(4);
+    expect(report.import_id).not.toBeNull();
+
+    const users = (
+      await sql.query<{
+        email: string;
+        account_status: string;
+        primary_department_id: string | null;
+        mfa_required: boolean;
+        guardian_consent_status: string;
+      }>(
+        `SELECT email, account_status, primary_department_id, mfa_required,
+                guardian_consent_status
+           FROM users WHERE id = ANY($1::uuid[]) ORDER BY email`,
+        [report.created_user_ids],
+      )
+    ).rows;
+    expect(users).toHaveLength(4);
+    expect(users.every((user) => user.account_status === "INVITED")).toBe(true);
+    expect(
+      users.find((user) => user.email === "blk2-adaeze@example.edu")
+        ?.primary_department_id,
+    ).toBe(departmentId);
+    expect(
+      users.find((user) => user.email === "blk2-admin@example.edu")
+        ?.mfa_required,
+    ).toBe(true);
+    expect(
+      users.find((user) => user.email === "blk2-young@example.edu")
+        ?.guardian_consent_status,
+    ).toBe("PENDING_VERIFICATION");
+
+    const roles = (
+      await sql.query<{ role_code: string }>(
+        `SELECT role_code FROM user_role_assignments
+          WHERE user_id = ANY($1::uuid[])`,
+        [report.created_user_ids],
+      )
+    ).rows
+      .map((row) => row.role_code)
+      .sort();
+    expect(roles).toEqual([
+      "INSTITUTIONAL_ADMIN",
+      "PROJECT_EXAMINER",
+      "PROJECT_SUPERVISOR",
+      "STUDENT",
+      "STUDENT",
+    ]);
+
+    const counts = await institutionCounts(scope.institutionId);
+    expect(counts.outbox).toBe(4);
+    expect(counts.audit).toBe(1);
+    expect(await auditCodesFor(report.import_id ?? "")).toEqual([
+      "INSTITUTIONAL_USERS_BULK_IMPORTED",
+    ]);
+    for (const userId of report.created_user_ids) {
+      const events = await outboxEventsFor(userId);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.event_type).toBe(
+        INSTITUTIONAL_USER_INVITATION_EVENT_TYPE,
+      );
+    }
+  });
+
+  it("one bad row rejects the whole batch with a per-row report and no writes", async () => {
+    const scope = await seedTenant("BLK3");
+    await seedDepartment(scope, "CSCB3");
+    await seedDepartment(scope, "OLDB3", "ARCHIVED");
+    const existing = await service.createUser({
+      ...scope,
+      body: createBody({
+        email: "blk3-existing@example.edu",
+        institutional_id_number: "STU/BLK3/EXISTING",
+      }),
+    });
+    expect(existing.account_status).toBe(UserAccountStatus.INVITED);
+    const before = await institutionCounts(scope.institutionId);
+
+    const report = await service.bulkImportUsers({
+      ...scope,
+      dryRun: false,
+      csvText: bulkCsv(
+        "Good Row,blk3-good@example.edu,STU/BLK3/001,CSCB3,STUDENT,false,,,",
+        "Dupe Email,BLK3-GOOD@example.edu,STU/BLK3/002,CSCB3,STUDENT,false,,,",
+        "Existing Email,blk3-existing@example.edu,STU/BLK3/003,CSCB3,STUDENT,false,,,",
+        "Existing Id,blk3-other@example.edu,stu/blk3/existing,CSCB3,STUDENT,false,,,",
+        "Unknown Dept,blk3-nodept@example.edu,STU/BLK3/005,NOPE,STUDENT,false,,,",
+        "Archived Dept,blk3-arch@example.edu,STU/BLK3/006,OLDB3,STUDENT,false,,,",
+        "Mixed Roles,blk3-mixed@example.edu,STF/BLK3/007,CSCB3,STUDENT|PROJECT_EXAMINER,false,,,",
+        "Adult Guardian,blk3-adult@example.edu,STU/BLK3/008,CSCB3,STUDENT,false,Some Guardian,guardian-blk3@example.com,",
+      ),
+    });
+
+    expect(report.valid).toBe(false);
+    expect(report.created_count).toBe(0);
+    expect(report.total_rows).toBe(8);
+    const codes = report.errors.map(
+      (error) => `${String(error.row)}:${error.code}`,
+    );
+    expect(codes).toContain("3:DUPLICATE_IN_FILE");
+    expect(codes).toContain("4:EMAIL_ALREADY_EXISTS");
+    expect(codes).toContain("5:INSTITUTIONAL_ID_ALREADY_EXISTS");
+    expect(codes).toContain("6:UNKNOWN_DEPARTMENT_CODE");
+    expect(codes).toContain("7:DEPARTMENT_ARCHIVED");
+    expect(codes).toContain("8:ROLE_INCOMPATIBLE");
+    expect(codes).toContain("9:GUARDIAN_INCONSISTENT");
+    expect(await institutionCounts(scope.institutionId)).toEqual(before);
+  });
+
+  it("capacity binds the entire batch in dry-run and import alike", async () => {
+    // Seeded IA (1) + contracted 3 leaves room for exactly two.
+    const scope = await seedTenant("BLK4", { contractedMaxUsers: 3 });
+    const threeRows = bulkCsv(
+      "One User,blk4-one@example.edu,STU/BLK4/001,,STUDENT,false,,,",
+      "Two User,blk4-two@example.edu,STU/BLK4/002,,STUDENT,false,,,",
+      "Three User,blk4-three@example.edu,STU/BLK4/003,,STUDENT,false,,,",
+    );
+
+    const preview = await service.bulkImportUsers({
+      ...scope,
+      dryRun: true,
+      csvText: threeRows,
+    });
+    expect(preview.valid).toBe(false);
+    expect(preview.errors).toEqual([
+      expect.objectContaining({ row: null, code: "CAPACITY_EXCEEDED" }),
+    ]);
+    expect(preview.capacity).toEqual({
+      counted_users: 1,
+      limit: 3,
+      requested_users: 3,
+    });
+
+    const rejected = await service.bulkImportUsers({
+      ...scope,
+      dryRun: false,
+      csvText: threeRows,
+    });
+    expect(rejected.valid).toBe(false);
+    expect((await institutionCounts(scope.institutionId)).users).toBe(1);
+
+    const imported = await service.bulkImportUsers({
+      ...scope,
+      dryRun: false,
+      csvText: bulkCsv(
+        "One User,blk4-one@example.edu,STU/BLK4/001,,STUDENT,false,,,",
+        "Two User,blk4-two@example.edu,STU/BLK4/002,,STUDENT,false,,,",
+      ),
+    });
+    expect(imported.valid).toBe(true);
+    expect(imported.created_count).toBe(2);
+  });
+
+  it("serializes a bulk import against a concurrent single create at the capacity boundary", async () => {
+    // Room for exactly one more user; bulk (1 row) races single-create.
+    const scope = await seedTenant("BLK5", { contractedMaxUsers: 2 });
+    const [bulk, single] = await Promise.allSettled([
+      service.bulkImportUsers({
+        ...scope,
+        dryRun: false,
+        csvText: bulkCsv(
+          "Bulk Racer,blk5-bulk@example.edu,STU/BLK5/001,,STUDENT,false,,,",
+        ),
+      }),
+      service.createUser({
+        ...scope,
+        body: createBody({
+          email: "blk5-single@example.edu",
+          institutional_id_number: "STU/BLK5/002",
+        }),
+      }),
+    ]);
+    const bulkWon =
+      bulk.status === "fulfilled" && bulk.value.valid;
+    const singleWon = single.status === "fulfilled";
+    expect(bulkWon !== singleWon).toBe(true);
+    if (bulk.status === "fulfilled" && !bulk.value.valid) {
+      expect(bulk.value.errors).toEqual([
+        expect.objectContaining({ code: "CAPACITY_EXCEEDED" }),
+      ]);
+    }
+    expect((await institutionCounts(scope.institutionId)).users).toBe(2);
+  });
+
+  it("department codes from another tenant do not resolve, and tenant mismatch is denied", async () => {
+    const a = await seedTenant("BLK6A");
+    const b = await seedTenant("BLK6B");
+    await seedDepartment(b, "ONLYB6");
+
+    const report = await service.bulkImportUsers({
+      ...a,
+      dryRun: true,
+      csvText: bulkCsv(
+        "Cross Tenant,blk6-cross@example.edu,STU/BLK6/001,ONLYB6,STUDENT,false,,,",
+      ),
+    });
+    expect(report.valid).toBe(false);
+    expect(report.errors).toEqual([
+      expect.objectContaining({ code: "UNKNOWN_DEPARTMENT_CODE" }),
+    ]);
+
+    await expect(
+      service.bulkImportUsers({
+        institutionId: a.institutionId,
+        tenantContext: b.tenantContext,
+        actor: a.actor,
+        dryRun: true,
+        csvText: bulkCsv(
+          "Mismatch,blk6-mismatch@example.edu,STU/BLK6/002,,STUDENT,false,,,",
+        ),
+      }),
+    ).rejects.toMatchObject({ code: "OUT_OF_ASSIGNMENT_SCOPE" });
+  });
+});

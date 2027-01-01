@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
+
 import {
   GuardianConsentStatus,
   MANDATORY_MFA_ROLES,
   RoleCode,
   UserAccountStatus,
+  type BulkUserImportRowError,
   type InstitutionalRoleCode,
 } from "@clario/shared-contracts";
 
@@ -29,13 +32,17 @@ import {
   hashSingleUseToken,
 } from "../auth/auth.token.js";
 import type { InstitutionDependencies } from "./deps.js";
+import { parseBulkImportCsv } from "./institution-user-import.csv.js";
 import type { InstitutionActor } from "./institution.types.js";
 import {
   serializeInstitutionUser,
+  type BulkImportReportWire,
   type InstitutionUserRow,
   type InstitutionUserWire,
 } from "./institution-user.serializer.js";
 import type {
+  BulkImportInstitutionUsersCommand,
+  BulkImportInstitutionUsersResult,
   CreateInstitutionUserCommand,
   CreateInstitutionUserResult,
   DeactivateInstitutionUserCommand,
@@ -302,6 +309,7 @@ export class InstitutionUserService {
       institutionId: string;
       actor: InstitutionActor;
       actionCode: (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
+      targetEntityType?: string;
       targetEntityId: string;
       previousState?: Record<string, AuditStateSnapshot>;
       resultingState?: Record<string, AuditStateSnapshot>;
@@ -315,7 +323,7 @@ export class InstitutionUserService {
       actorRole: input.actor.activeRole,
       actorIp: input.actor.ip,
       actionCode: input.actionCode,
-      targetEntityType: "users",
+      targetEntityType: input.targetEntityType ?? "users",
       targetEntityId: input.targetEntityId,
       ...(input.previousState !== undefined
         ? { previousState: input.previousState }
@@ -797,6 +805,398 @@ export class InstitutionUserService {
             ),
             primaryDepartmentName: departmentName,
           });
+        },
+      );
+    } catch (error) {
+      const fieldError = uniqueViolationToFieldError(error);
+      if (fieldError !== null) {
+        throw fieldError;
+      }
+      throw error;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Bulk CSV import (FR-038, FR-039, AC-F13-01/03)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Atomic bulk import with dry-run preview. The whole file is validated
+   * first — row shape, in-file duplicates, guardian consistency, department
+   * codes, global email / per-institution ID existence, and capacity for the
+   * entire batch — and any error rejects everything: no partial import, ever.
+   * A dry run performs the same validation (under the lifecycle lock, so the
+   * capacity preview is consistent) and writes nothing: no users, no outbox
+   * events, no audit record, because nothing mutated. A successful import is
+   * one transaction: every INVITED user, role assignment and invitation
+   * outbox event, plus one batch audit record carrying the created user IDs
+   * (counts and IDs only — never CSV content). A rejected import also writes
+   * no audit record; the per-row report is the record of the attempt.
+   */
+  async bulkImportUsers(
+    command: BulkImportInstitutionUsersCommand,
+  ): Promise<BulkImportInstitutionUsersResult> {
+    assertTenantScope(command);
+    const { institutionId, actor, dryRun } = command;
+    const parsed = parseBulkImportCsv(command.csvText);
+    const errors: BulkUserImportRowError[] = [...parsed.errors];
+    const invalidLines = new Set<number>(
+      errors.flatMap((error) => (error.row === null ? [] : [error.row])),
+    );
+
+    // Guardian-consent consistency per row (FR-041, record-only OD-22),
+    // identical rules to single-create.
+    const guardianByLine = new Map<number, GuardianState>();
+    for (const { line, row } of parsed.rows) {
+      try {
+        guardianByLine.set(
+          line,
+          resolveGuardianState({
+            isUnder18: row.is_under_18,
+            guardianName: row.guardian_name,
+            guardianEmail: row.guardian_email,
+            guardianConsentStatus: row.guardian_consent_status,
+          }),
+        );
+      } catch (error) {
+        if (!(error instanceof AppError)) {
+          throw error;
+        }
+        const fieldError = error.fieldErrors?.[0];
+        errors.push({
+          row: line,
+          field: fieldError?.field ?? "guardian_consent_status",
+          code: "GUARDIAN_INCONSISTENT",
+          message: fieldError?.message ?? error.message,
+        });
+        invalidLines.add(line);
+      }
+    }
+
+    // In-file duplicates, case-insensitive (emails and IDs are CITEXT).
+    const firstEmailLine = new Map<string, number>();
+    const firstIdLine = new Map<string, number>();
+    for (const { line, row } of parsed.rows) {
+      const emailKey = row.email.toLowerCase();
+      const firstEmail = firstEmailLine.get(emailKey);
+      if (firstEmail === undefined) {
+        firstEmailLine.set(emailKey, line);
+      } else {
+        errors.push({
+          row: line,
+          field: "email",
+          code: "DUPLICATE_IN_FILE",
+          message: `email duplicates row ${String(firstEmail)} in this file.`,
+        });
+        invalidLines.add(line);
+      }
+      const idKey = row.institutional_id.toLowerCase();
+      const firstId = firstIdLine.get(idKey);
+      if (firstId === undefined) {
+        firstIdLine.set(idKey, line);
+      } else {
+        errors.push({
+          row: line,
+          field: "institutional_id",
+          code: "DUPLICATE_IN_FILE",
+          message: `institutional_id duplicates row ${String(firstId)} in this file.`,
+        });
+        invalidLines.add(line);
+      }
+    }
+
+    try {
+      return await this.deps.runInTenantTransaction(
+        command.tenantContext,
+        async (tx) => {
+          await this.acquireLifecycleLock(tx, institutionId);
+          if (!dryRun) {
+            // Same lock order as single-create (lifecycle, then emails),
+            // emails sorted so concurrent imports cannot deadlock.
+            const emails = [
+              ...new Set(
+                parsed.rows.map(({ row }) => row.email.toLowerCase()),
+              ),
+            ].sort();
+            for (const email of emails) {
+              await this.acquireEmailLock(tx, email);
+            }
+          }
+
+          // Department codes resolve inside the tenant (BR-01); archived
+          // departments cannot take new affiliations, as in single-create.
+          const departmentCodes = [
+            ...new Set(
+              parsed.rows.flatMap(({ row }) =>
+                row.department_code === null
+                  ? []
+                  : [row.department_code.toUpperCase()],
+              ),
+            ),
+          ];
+          const departments =
+            departmentCodes.length === 0
+              ? []
+              : await tx.departments.findMany({
+                  where: {
+                    institution_id: institutionId,
+                    code: { in: departmentCodes },
+                  },
+                  select: { id: true, code: true, status: true },
+                });
+          const departmentByCode = new Map(
+            departments.map((department) => [
+              department.code.toUpperCase(),
+              department,
+            ]),
+          );
+          for (const { line, row } of parsed.rows) {
+            if (row.department_code === null) {
+              continue;
+            }
+            const department = departmentByCode.get(
+              row.department_code.toUpperCase(),
+            );
+            if (department === undefined) {
+              errors.push({
+                row: line,
+                field: "department_code",
+                code: "UNKNOWN_DEPARTMENT_CODE",
+                message:
+                  "department_code does not match a department in this institution.",
+              });
+              invalidLines.add(line);
+            } else if (department.status !== "ACTIVE") {
+              errors.push({
+                row: line,
+                field: "department_code",
+                code: "DEPARTMENT_ARCHIVED",
+                message: "department_code references an archived department.",
+              });
+              invalidLines.add(line);
+            }
+          }
+
+          // Existing identities: email globally (login resolves across
+          // tenants), institutional ID within the tenant.
+          const emails = parsed.rows.map(({ row }) => row.email);
+          const existingEmails =
+            emails.length === 0
+              ? []
+              : await tx.users.findMany({
+                  where: { email: { in: emails } },
+                  select: { email: true },
+                });
+          const existingEmailKeys = new Set(
+            existingEmails.map((user) => user.email.toLowerCase()),
+          );
+          const institutionalIds = parsed.rows.map(
+            ({ row }) => row.institutional_id,
+          );
+          const existingIds =
+            institutionalIds.length === 0
+              ? []
+              : await tx.users.findMany({
+                  where: {
+                    institution_id: institutionId,
+                    institutional_id_number: { in: institutionalIds },
+                  },
+                  select: { institutional_id_number: true },
+                });
+          const existingIdKeys = new Set(
+            existingIds.flatMap((user) =>
+              user.institutional_id_number === null
+                ? []
+                : [user.institutional_id_number.toLowerCase()],
+            ),
+          );
+          for (const { line, row } of parsed.rows) {
+            if (existingEmailKeys.has(row.email.toLowerCase())) {
+              errors.push({
+                row: line,
+                field: "email",
+                code: "EMAIL_ALREADY_EXISTS",
+                message: "An account with this email already exists.",
+              });
+              invalidLines.add(line);
+            }
+            if (existingIdKeys.has(row.institutional_id.toLowerCase())) {
+              errors.push({
+                row: line,
+                field: "institutional_id",
+                code: "INSTITUTIONAL_ID_ALREADY_EXISTS",
+                message:
+                  "A user with this institutional ID already exists in the institution.",
+              });
+              invalidLines.add(line);
+            }
+          }
+
+          // Capacity for the entire batch (FR-039, AC-F13-03), same gate as
+          // single-create: ACTIVE + INVITED under the lifecycle lock against
+          // the contracted maximum, capped at the 5,000 ceiling, binding
+          // regardless of subscription status.
+          const subscription =
+            await tx.institutional_subscriptions.findUnique({
+              where: { institution_id: institutionId },
+              select: { contracted_max_users: true },
+            });
+          const limit = Math.min(
+            subscription?.contracted_max_users ?? INSTITUTION_USER_CEILING,
+            INSTITUTION_USER_CEILING,
+          );
+          const countedUsers = await tx.users.count({
+            where: {
+              institution_id: institutionId,
+              account_status: {
+                in: [UserAccountStatus.ACTIVE, UserAccountStatus.INVITED],
+              },
+            },
+          });
+          if (countedUsers + parsed.totalRows > limit) {
+            errors.push({
+              row: null,
+              field: "capacity",
+              code: "CAPACITY_EXCEEDED",
+              message: `Importing ${String(parsed.totalRows)} users would exceed the institution user capacity: ${String(countedUsers)} of ${String(limit)} users (ACTIVE + INVITED) already counted (FR-039).`,
+            });
+          }
+
+          errors.sort(
+            (a, b) =>
+              (a.row ?? Number.MAX_SAFE_INTEGER) -
+                (b.row ?? Number.MAX_SAFE_INTEGER) ||
+              a.field.localeCompare(b.field),
+          );
+          const report: BulkImportReportWire = {
+            dry_run: dryRun,
+            valid: errors.length === 0,
+            total_rows: parsed.totalRows,
+            valid_rows: parsed.totalRows - invalidLines.size,
+            error_rows: invalidLines.size,
+            errors,
+            capacity: {
+              counted_users: countedUsers,
+              limit,
+              requested_users: parsed.totalRows,
+            },
+            import_id: null,
+            created_count: 0,
+            created_user_ids: [],
+          };
+          if (dryRun || errors.length > 0) {
+            return report;
+          }
+
+          const institutionName = await this.requireInstitutionName(
+            tx,
+            institutionId,
+          );
+          const now = new Date();
+          const invitationExpiresAt = new Date(
+            now.getTime() + INVITATION_TTL_MS,
+          );
+          const prepared = parsed.rows.map(({ line, row }) => {
+            const guardian = guardianByLine.get(line);
+            if (guardian === undefined) {
+              // Unreachable: guardian errors reject the batch above.
+              throw new Error("bulk import row missing guardian state");
+            }
+            return {
+              line,
+              row,
+              guardian,
+              userId: randomUUID(),
+              rawToken: generateSingleUseToken(),
+              mfaRequired: row.initial_roles.some((role) =>
+                MANDATORY_MFA_ROLES.includes(role),
+              ),
+              departmentId:
+                row.department_code === null
+                  ? null
+                  : (departmentByCode.get(
+                      row.department_code.toUpperCase(),
+                    )?.id ?? null),
+            };
+          });
+
+          await tx.users.createMany({
+            data: prepared.map((entry) => ({
+              id: entry.userId,
+              institution_id: institutionId,
+              is_platform_admin: false,
+              full_name: entry.row.full_name,
+              email: entry.row.email,
+              institutional_id_number: entry.row.institutional_id,
+              primary_department_id: entry.departmentId,
+              account_status: UserAccountStatus.INVITED,
+              is_under_18: entry.guardian.isUnder18,
+              guardian_name: entry.guardian.guardianName,
+              guardian_email: entry.guardian.guardianEmail,
+              guardian_consent_status: entry.guardian
+                .guardianConsentStatus as guardian_consent_status_enum,
+              mfa_required: entry.mfaRequired,
+              invitation_token_hash: hashSingleUseToken(entry.rawToken),
+              invitation_expires_at: invitationExpiresAt,
+              created_at: now,
+              updated_at: now,
+            })),
+          });
+          await tx.user_role_assignments.createMany({
+            data: prepared.flatMap((entry) =>
+              entry.row.initial_roles.map((role) => ({
+                institution_id: institutionId,
+                user_id: entry.userId,
+                role_code: role as role_code_enum,
+                assigned_by_user_id: actor.userId,
+              })),
+            ),
+          });
+          await tx.transactional_outbox_events.createMany({
+            data: prepared.map((entry) => ({
+              institution_id: institutionId,
+              event_type: INSTITUTIONAL_USER_INVITATION_EVENT,
+              aggregate_type: "user",
+              aggregate_id: entry.userId,
+              payload_jsonb: {
+                institution_id: institutionId,
+                institution_name: institutionName,
+                email: entry.row.email,
+                full_name: entry.row.full_name,
+                token_encrypted: this.deps.payloadCipher.encrypt(
+                  entry.rawToken,
+                  `${entry.userId}|${INSTITUTIONAL_USER_INVITATION_EVENT}`,
+                ),
+                expires_at_utc: invitationExpiresAt.toISOString(),
+                mfa_required: entry.mfaRequired,
+              } satisfies Prisma.InputJsonObject,
+            })),
+          });
+
+          const importId = randomUUID();
+          await this.audit(tx, {
+            institutionId,
+            actor,
+            actionCode: AUDIT_ACTIONS.INSTITUTIONAL_USERS_BULK_IMPORTED,
+            targetEntityType: "institution_user_import",
+            targetEntityId: importId,
+            resultingState: {
+              total_rows: parsed.totalRows,
+              created_count: prepared.length,
+              created_user_ids: prepared.map((entry) => entry.userId),
+              counted_users_before: countedUsers,
+              capacity_limit: limit,
+            },
+          });
+
+          return {
+            ...report,
+            import_id: importId as BulkImportReportWire["import_id"],
+            created_count: prepared.length,
+            created_user_ids: prepared.map(
+              (entry) => entry.userId,
+            ) as BulkImportReportWire["created_user_ids"],
+          };
         },
       );
     } catch (error) {

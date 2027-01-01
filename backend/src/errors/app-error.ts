@@ -13,11 +13,14 @@ export class AppError extends Error {
   public readonly status: number;
   public readonly title: string;
   public readonly fieldErrors?: FieldError[];
+  /** RFC 9457 extension members merged into the problem object. */
+  public readonly extensions?: Record<string, unknown>;
 
   constructor(
     code: DocumentedErrorCode,
     detail: string,
     fieldErrors?: FieldError[],
+    extensions?: Record<string, unknown>,
   ) {
     super(detail);
 
@@ -26,6 +29,7 @@ export class AppError extends Error {
     this.status = ERROR_METADATA[code].status;
     this.title = ERROR_METADATA[code].title;
     this.fieldErrors = fieldErrors;
+    this.extensions = extensions;
 
     Object.setPrototypeOf(this, new.target.prototype);
   }
