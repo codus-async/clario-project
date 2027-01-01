@@ -13,6 +13,7 @@ import { AppError } from "../../errors/app-error.js";
 import { ERROR_CODES } from "../../errors/error-codes.js";
 import type { AllocationGroupService } from "./allocation-group.service.js";
 import type { CohortStudentService } from "./cohort-student.service.js";
+import type { TopicProposalService } from "./topic-proposal.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
 import type {
   AddGroupMemberBody,
@@ -26,6 +27,14 @@ import type {
   TransferGroupMemberBody,
   UpdateGroupSubmitterBody,
 } from "./schemas/allocation-groups.schemas.js";
+import type {
+  ListCoordinatorTopicProposalsQuery,
+  ListTopicProposalsQuery,
+  SubmitTopicProposalBody,
+  TopicAlternativeResponseBody,
+  TopicDecisionBody,
+  TopicProposalParams,
+} from "./schemas/topic-proposals.schemas.js";
 import type {
   BulkImportCohortStudentsQuery,
   CohortStudentIdParams,
@@ -57,14 +66,21 @@ export interface CoordinatorController {
   removeGroupMember: RequestHandler;
   transferGroupMember: RequestHandler;
   getProjectGroup: RequestHandler;
+  listCoordinatorTopicProposals: RequestHandler;
+  submitTopicProposal: RequestHandler;
+  listTopicProposals: RequestHandler;
+  decideTopicProposal: RequestHandler;
+  respondTopicAlternative: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
   cohortStudentService: CohortStudentService;
   allocationGroupService: AllocationGroupService;
+  topicProposalService: TopicProposalService;
 }): CoordinatorController {
   const cohortService = deps.cohortStudentService;
   const allocationService = deps.allocationGroupService;
+  const topicService = deps.topicProposalService;
 
   const listStudents: RequestHandler = async (req, res) => {
     const scope = requireCoordinatorActor(req);
@@ -248,6 +264,98 @@ export function createCoordinatorController(deps: {
     );
   };
 
+  /** `GET /coordinator/topic-proposals` (FR-069): read-only monitoring. */
+  const listCoordinatorTopicProposals: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const query =
+      getValidatedQuery<ListCoordinatorTopicProposalsQuery>(req);
+    res
+      .status(200)
+      .json(await topicService.listCoordinatorTopicProposals({ ...scope, query }));
+  };
+
+  /**
+   * Per-project topic handlers (F-20): PEP enforced session/tenant/
+   * confidentiality; relationship authorization (owner, designated
+   * submitter, assigned supervisor, coordinator-of-scope) happens in the
+   * service via `loadProjectAccess`.
+   */
+  const projectCommand = (req: Parameters<RequestHandler>[0]) => {
+    const context = req.tenantContext;
+    const auth = req.authContext;
+    if (context === undefined || auth === undefined || auth.institutionId === null) {
+      throw new AppError(
+        ERROR_CODES.UNAUTHORIZED_SESSION,
+        "The request reached a project handler without a policy enforcement context.",
+      );
+    }
+    return {
+      institutionId: auth.institutionId,
+      tenantContext: context,
+      actor: {
+        userId: auth.userId,
+        activeRole: auth.activeRole,
+        ip: req.ip ?? null,
+      },
+      appointmentId:
+        auth.activeRole === RoleCode.PROJECT_COORDINATOR
+          ? requireCoordinatorActor(req).appointmentId
+          : null,
+    };
+  };
+
+  const submitTopicProposal: RequestHandler = async (req, res) => {
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    const body = getValidatedBody<SubmitTopicProposalBody>(req);
+    res.status(201).json(
+      await topicService.submitProposal({
+        ...projectCommand(req),
+        projectId: project_id,
+        body,
+      }),
+    );
+  };
+
+  const listTopicProposals: RequestHandler = async (req, res) => {
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    const query = getValidatedQuery<ListTopicProposalsQuery>(req);
+    res.status(200).json(
+      await topicService.listProposals({
+        ...projectCommand(req),
+        projectId: project_id,
+        query,
+      }),
+    );
+  };
+
+  const decideTopicProposal: RequestHandler = async (req, res) => {
+    const { project_id, proposal_id } =
+      getValidatedParams<TopicProposalParams>(req);
+    const body = getValidatedBody<TopicDecisionBody>(req);
+    res.status(200).json(
+      await topicService.decideProposal({
+        ...projectCommand(req),
+        projectId: project_id,
+        proposalId: proposal_id,
+        body,
+      }),
+    );
+  };
+
+  const respondTopicAlternative: RequestHandler = async (req, res) => {
+    const { project_id, proposal_id } =
+      getValidatedParams<TopicProposalParams>(req);
+    const body = getValidatedBody<TopicAlternativeResponseBody>(req);
+    res.status(200).json(
+      await topicService.respondToAlternative({
+        ...projectCommand(req),
+        projectId: project_id,
+        proposalId: proposal_id,
+        body,
+      }),
+    );
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -263,5 +371,10 @@ export function createCoordinatorController(deps: {
     removeGroupMember,
     transferGroupMember,
     getProjectGroup,
+    listCoordinatorTopicProposals,
+    submitTopicProposal,
+    listTopicProposals,
+    decideTopicProposal,
+    respondTopicAlternative,
   };
 }
