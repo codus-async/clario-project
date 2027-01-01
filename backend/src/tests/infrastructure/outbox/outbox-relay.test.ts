@@ -15,6 +15,7 @@ import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
   PLATFORM_ADMIN_INVITATION_EVENT,
+  SUBSCRIPTION_STATUS_CHANGED_EVENT,
 } from "../../../infrastructure/outbox/outbox-events.js";
 import {
   OutboxRelay,
@@ -223,6 +224,38 @@ describe("EmailTemplateRenderer (F-71)", () => {
       `https://clario.example.edu/activate?token=${encodeURIComponent(RAW_TOKEN)}`,
     );
     expect(message.eventType).toBe(PLATFORM_ADMIN_INVITATION_EVENT);
+  });
+
+  it("renders the F-03/F-04 subscription status notification", () => {
+    const renderer = new EmailTemplateRenderer({
+      cipher: new PayloadCipher(KEY),
+      appBaseUrl: "https://clario.example.edu/",
+    });
+
+    const message = renderer.render({
+      id: EVENT_ID,
+      institutionId: "11111111-1111-4111-8111-111111111111",
+      eventType: SUBSCRIPTION_STATUS_CHANGED_EVENT,
+      aggregateType: "institutional_subscription",
+      aggregateId: USER_ID,
+      payload: {
+        institution_id: "11111111-1111-4111-8111-111111111111",
+        institution_name: "Example University",
+        email: "billing@example.edu",
+        billing_legal_name: "Example University",
+        previous_status: "ACTIVE",
+        new_status: "GRACE_PERIOD",
+        plan_name: "Annual 5000",
+        current_period_end_utc: "2026-11-30T22:59:59.000Z",
+        grace_period_end_utc: "2026-12-14T22:59:59.000Z",
+      },
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+    });
+
+    expect(message.to).toBe("billing@example.edu");
+    expect(message.subject).toContain("GRACE_PERIOD");
+    expect(message.text).toContain("Grace period ends");
+    expect(message.eventType).toBe(SUBSCRIPTION_STATUS_CHANGED_EVENT);
   });
 
   it("refuses unregistered event types instead of guessing a template", () => {

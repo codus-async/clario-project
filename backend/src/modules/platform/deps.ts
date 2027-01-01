@@ -3,7 +3,10 @@ import type { PrismaClient } from "../../generated/prisma/client.js";
 import { RedisSessionStore } from "../../infrastructure/auth/redis-session.store.js";
 import { appendAuditRecord } from "../../infrastructure/audit/audit-writer.js";
 import { prisma } from "../../infrastructure/database/prisma.js";
-import { withTenantTransaction } from "../../infrastructure/database/tenant-transaction.js";
+import {
+  withInstitutionScopeTransaction,
+  withTenantTransaction,
+} from "../../infrastructure/database/tenant-transaction.js";
 import { redis } from "../../infrastructure/redis/redis.js";
 import { PayloadCipher } from "../../infrastructure/security/payload-cipher.js";
 import type { SessionStore } from "../auth/auth.ports.js";
@@ -21,6 +24,7 @@ import type { SessionStore } from "../auth/auth.ports.js";
 export interface PlatformDependencies {
   prisma: PrismaClient;
   runInTenantTransaction: typeof withTenantTransaction;
+  runInInstitutionScopeTransaction: typeof withInstitutionScopeTransaction;
   auditWriter: { appendAuditRecord: typeof appendAuditRecord };
   /** AES-256-GCM envelope cipher for outbox-carried invitation tokens (F-71). */
   payloadCipher: Pick<PayloadCipher, "encrypt">;
@@ -38,6 +42,7 @@ export function createPlatformDependencies(
   const defaults: PlatformDependencies = {
     prisma,
     runInTenantTransaction: withTenantTransaction,
+    runInInstitutionScopeTransaction: withInstitutionScopeTransaction,
     auditWriter: { appendAuditRecord },
     payloadCipher: new PayloadCipher(env.OUTBOX_PAYLOAD_ENCRYPTION_KEY),
     sessionStore: new RedisSessionStore(redis),

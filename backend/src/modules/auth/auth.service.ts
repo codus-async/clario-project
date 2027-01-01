@@ -31,6 +31,7 @@ import type {
   SessionCreationResult,
   SessionRepository,
   SessionStore,
+  SubscriptionStateRecord,
   UserRepository,
   VerificationSlot,
 } from "./auth.ports.js";
@@ -379,6 +380,14 @@ export class AuthService {
       }
     }
 
+    // F-03/F-04: populate the PEP subscription gate with real state
+    // (reconciling grace/expiry on the way). Platform admins and
+    // institutions without a subscription row stay null = unenforced.
+    const subscriptionState =
+      institution === null
+        ? null
+        : await this.institutions.findSubscriptionState(institution);
+
     const now = Date.now();
     const sessionId = randomUUID();
     const expiresAt = new Date(now + this.config.absoluteLifetimeMinutes * 60_000);
@@ -398,9 +407,8 @@ export class AuthService {
       institutionCode: institution?.codeSlug ?? null,
       institutionTimezone:
         institution?.timezoneIana ?? env.APP_TIMEZONE,
-      // Subscription state is populated by F-70; left null until then.
-      subscriptionStatus: null,
-      gracePeriodEndsAtUtc: null,
+      subscriptionStatus: subscriptionState?.status ?? null,
+      gracePeriodEndsAtUtc: subscriptionState?.gracePeriodEndsAtUtc ?? null,
       assignedRoles,
       activeRole,
       mfaRequiredByPolicy: user.mfaRequired,
@@ -1016,6 +1024,7 @@ export class AuthService {
       throw authenticationFailed();
     }
 
+    let subscriptionState: SubscriptionStateRecord | null = null;
     if (state.institutionId !== null) {
       const institution = await this.institutions.findById(
         state.institutionId,
@@ -1031,6 +1040,10 @@ export class AuthService {
           "This institution is suspended and cannot access Clario.",
         );
       }
+      // Refresh F-03/F-04 state per request so grace/expiry transitions
+      // (and manual renewals) engage the PEP gate without re-login.
+      subscriptionState =
+        await this.institutions.findSubscriptionState(institution);
     }
 
     // Revalidate role assignments and coordinator scope *before* refreshing
@@ -1038,7 +1051,15 @@ export class AuthService {
     await this.assertRoleScopeStillValid(state);
 
     const now = Date.now();
-    const refreshed = this.refreshActivity(state, now);
+    const refreshed = this.refreshActivity(
+      {
+        ...state,
+        subscriptionStatus: subscriptionState?.status ?? null,
+        gracePeriodEndsAtUtc:
+          subscriptionState?.gracePeriodEndsAtUtc ?? null,
+      },
+      now,
+    );
     await this.persistActivity(sessionId, refreshed, now);
 
     return toAuthSessionContext(refreshed);

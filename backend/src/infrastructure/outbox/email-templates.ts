@@ -6,6 +6,7 @@ import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
   PLATFORM_ADMIN_INVITATION_EVENT,
+  SUBSCRIPTION_STATUS_CHANGED_EVENT,
 } from "./outbox-events.js";
 
 /**
@@ -13,7 +14,8 @@ import {
  *
  * Only the event types producers actually emit are registered here — today
  * that is the F-64 password-reset request, the F-01 institution onboarding
- * invitation and the F-05 platform-admin invitation. An unregistered event type is a
+ * invitation, the F-05 platform-admin invitation and the F-03/F-04
+ * subscription status notification. An unregistered event type is a
  * hard error: the relay leaves the row unprocessed (and logs it) rather than
  * guessing at a template or silently dropping the notification. The F-72–
  * F-75 catalogue, tenant branding and HTML bodies land with those features.
@@ -74,6 +76,19 @@ const platformAdminInvitationPayloadSchema = z.object({
   invitation_kind: z.enum(["BOOTSTRAP", "INVITE"]),
 });
 
+/** F-03/F-04 subscription status notification (subscription.service.ts). */
+const subscriptionStatusChangedPayloadSchema = z.object({
+  institution_id: z.uuid(),
+  institution_name: z.string().min(1),
+  email: z.email(),
+  billing_legal_name: z.string().min(1),
+  previous_status: z.string().nullable(),
+  new_status: z.string().min(1),
+  plan_name: z.string().min(1),
+  current_period_end_utc: z.iso.datetime().nullable(),
+  grace_period_end_utc: z.iso.datetime().nullable(),
+});
+
 export interface EmailTemplateRendererOptions {
   cipher: PayloadCipher;
   /** Public base URL of the web client, for deep links (no trailing slash). */
@@ -97,6 +112,8 @@ export class EmailTemplateRenderer {
         return this.renderOnboardingInvitation(event);
       case PLATFORM_ADMIN_INVITATION_EVENT:
         return this.renderPlatformAdminInvitation(event);
+      case SUBSCRIPTION_STATUS_CHANGED_EVENT:
+        return this.renderSubscriptionStatusChanged(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -223,6 +240,57 @@ export class EmailTemplateRenderer {
         "",
         "If you were not expecting this invitation, you can ignore this email.",
       ].join("\n"),
+      idempotencyKey: event.id,
+      eventType: event.eventType,
+    };
+  }
+
+  private renderSubscriptionStatusChanged(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const parsed = subscriptionStatusChangedPayloadSchema.safeParse(
+      event.payload,
+    );
+    if (!parsed.success) {
+      throw new OutboxPayloadValidationError(
+        event.eventType,
+        parsed.error.issues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; "),
+      );
+    }
+    const payload = parsed.data;
+    const lines = [
+      `Hello ${payload.billing_legal_name},`,
+      "",
+      `The Clario subscription for ${payload.institution_name} ` +
+        `(${payload.plan_name}) is now ${payload.new_status}.`,
+    ];
+    if (payload.current_period_end_utc !== null) {
+      lines.push(
+        `Current period ends: ${new Date(payload.current_period_end_utc).toUTCString()}.`,
+      );
+    }
+    if (
+      payload.new_status === "GRACE_PERIOD" &&
+      payload.grace_period_end_utc !== null
+    ) {
+      lines.push(
+        `Grace period ends: ${new Date(payload.grace_period_end_utc).toUTCString()}. ` +
+          "Please renew before then to avoid access restrictions.",
+      );
+    }
+    if (payload.new_status === "EXPIRED") {
+      lines.push(
+        "Write access is now restricted; reads and billing remain available. " +
+          "Please renew to restore full access.",
+      );
+    }
+    lines.push("", `Manage billing: ${this.appBaseUrl}/institution/billing`);
+    return {
+      to: payload.email,
+      subject: `[Clario] Subscription ${payload.new_status} — ${payload.institution_name}`,
+      text: lines.join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
     };

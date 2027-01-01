@@ -24,3 +24,11 @@ export const INSTITUTION_ONBOARDING_INVITATION_EVENT =
  * the encrypted single-use activation token.
  */
 export const PLATFORM_ADMIN_INVITATION_EVENT = "PLATFORM_ADMIN_INVITATION";
+
+/**
+ * Subscription lifecycle notification (F-03/F-04): assignment, plan
+ * selection, manual transitions and time-driven grace/expiry transitions
+ * notify the institution's billing email. Carries no credential.
+ */
+export const SUBSCRIPTION_STATUS_CHANGED_EVENT =
+  "SUBSCRIPTION_STATUS_CHANGED";

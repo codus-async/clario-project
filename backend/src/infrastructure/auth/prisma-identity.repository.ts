@@ -3,9 +3,15 @@ import type { CoordinatorScopeContext, RoleCode, UUID } from "@clario/shared-con
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { prisma } from "../database/prisma.js";
 import { withInstitutionScopeTransaction } from "../database/tenant-transaction.js";
+import {
+  getGraceSettings,
+  reconcileSubscription,
+} from "../../modules/billing/subscription-reconcile.js";
+import type { SubscriptionStatus } from "@clario/shared-contracts";
 import type {
   InstitutionRecord,
   InstitutionRepository,
+  SubscriptionStateRecord,
   LoginUserRecord,
   RoleAssignmentRepository,
   UserRepository,
@@ -124,6 +130,50 @@ export class PrismaInstitutionRepository implements InstitutionRepository {
       where: { id: institutionId },
     });
     return row === null ? null : toInstitutionRecord(row);
+  }
+
+  /**
+   * F-03/F-04 state for the PEP subscription gate. Runs in the
+   * institution's RLS scope and reconciles the FR-016 clock (persisting
+   * grace/expiry transitions with audit + outbox) so enforcement never
+   * waits for the worker sweep.
+   */
+  async findSubscriptionState(
+    institution: InstitutionRecord,
+  ): Promise<SubscriptionStateRecord | null> {
+    return withInstitutionScopeTransaction(
+      institution.id,
+      async (tx) => {
+        const row = await tx.institutional_subscriptions.findUnique({
+          where: { institution_id: institution.id },
+        });
+        if (row === null) {
+          return null;
+        }
+        const settings = await getGraceSettings(tx);
+        const plan = await tx.subscription_plans.findUnique({
+          where: { id: row.plan_id },
+          select: { plan_name: true },
+        });
+        const reconciled = await reconcileSubscription(
+          tx,
+          row,
+          settings,
+          institution.timezoneIana,
+          new Date(),
+          {
+            institutionName: institution.name,
+            planName: plan?.plan_name ?? "Clario subscription",
+          },
+        );
+        return {
+          status: reconciled.row.subscription_status as SubscriptionStatus,
+          gracePeriodEndsAtUtc:
+            reconciled.row.grace_period_end?.toISOString() ?? null,
+        };
+      },
+      { client: this.client },
+    );
   }
 }
 

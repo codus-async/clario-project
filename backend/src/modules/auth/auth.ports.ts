@@ -1,4 +1,9 @@
-import type { CoordinatorScopeContext, RoleCode, UUID } from "@clario/shared-contracts";
+import type {
+  CoordinatorScopeContext,
+  RoleCode,
+  SubscriptionStatus,
+  UUID,
+} from "@clario/shared-contracts";
 
 import type { SessionState } from "./auth.types.js";
 
@@ -63,6 +68,19 @@ export interface UserRepository {
 export interface InstitutionRepository {
   findByCode(codeSlug: string): Promise<InstitutionRecord | null>;
   findById(institutionId: UUID): Promise<InstitutionRecord | null>;
+  /**
+   * Effective F-03/F-04 subscription state for the PEP gate (FR-243),
+   * reconciling time-driven grace/expiry transitions (FR-016) as a side
+   * effect. `null` when the institution has no subscription row yet.
+   */
+  findSubscriptionState(
+    institution: InstitutionRecord,
+  ): Promise<SubscriptionStateRecord | null>;
+}
+
+export interface SubscriptionStateRecord {
+  status: SubscriptionStatus;
+  gracePeriodEndsAtUtc: string | null;
 }
 
 export interface RoleAssignmentRepository {

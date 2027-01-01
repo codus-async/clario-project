@@ -5,13 +5,17 @@ import {
 } from "./infrastructure/database/prisma.js";
 import { baseLogger } from "./infrastructure/logging/logger.js";
 import { createOutboxRelay } from "./infrastructure/outbox/outbox.dependencies.js";
+import { subscriptionService } from "./modules/billing/billing.dependencies.js";
 
 /**
  * Background worker process (architecture §2.1: asynchronous worker tier,
  * separate from the API server).
  *
- * Today it runs the F-71 transactional-outbox relay: poll
- * `transactional_outbox_events`, dispatch email, mark processed. Run it
+ * Today it runs the F-71 transactional-outbox relay (poll
+ * `transactional_outbox_events`, dispatch email, mark processed) and the
+ * F-04 subscription expiry sweep (FR-016 grace/expiry transitions; lazy
+ * reconciliation on reads means the sweep is a backstop, not the only
+ * path). Run it
  * alongside the API server:
  *
  * ```bash
@@ -24,11 +28,32 @@ import { createOutboxRelay } from "./infrastructure/outbox/outbox.dependencies.j
  */
 
 const relay = createOutboxRelay();
+/** Expiry sweep cadence: at most once a minute regardless of relay poll. */
+const SUBSCRIPTION_SWEEP_INTERVAL_MS = 60_000;
+let lastSubscriptionSweepAt = 0;
 let isShuttingDown = false;
 let pollTimer: NodeJS.Timeout | undefined;
 let inFlight: Promise<void> | undefined;
 
 async function poll(): Promise<void> {
+  if (Date.now() - lastSubscriptionSweepAt >= SUBSCRIPTION_SWEEP_INTERVAL_MS) {
+    lastSubscriptionSweepAt = Date.now();
+    try {
+      const transitions =
+        await subscriptionService.sweepExpiredSubscriptions();
+      if (transitions > 0) {
+        baseLogger.info(
+          { module: "subscription-sweep", transitions },
+          "Subscription expiry sweep transitioned subscriptions",
+        );
+      }
+    } catch (error) {
+      baseLogger.error(
+        { module: "subscription-sweep", err: error },
+        "Subscription expiry sweep failed; will retry",
+      );
+    }
+  }
   try {
     const result = await relay.dispatchPending();
     if (result.dispatched > 0 || result.failed > 0) {
