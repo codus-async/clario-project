@@ -550,6 +550,54 @@ export interface InstitutionalSubscriptionDetailDto {
   billingContactPhone: string | null;
 }
 
+export interface AssignSubscriptionRequestDto {
+  planId: UUID; // wire: plan_id; must be ACTIVE
+  activate?: boolean; // manual/offline payment recorded (pre-F-67)
+  currentPeriodStartUtc?: ISODateTimeUTC;
+  currentPeriodEndUtc?: ISODateTimeUTC;
+  reason?: string;
+  billingLegalName: string;
+  billingEmail: string;
+  billingAddress?: string;
+  taxRcNumber?: string;
+  billingContactPhone?: string;
+}
+
+export interface ChangeSubscriptionStatusRequestDto {
+  targetStatus: SubscriptionStatus; // GRACE_PERIOD is time-driven only (FR-016)
+  reason?: string;
+  currentPeriodStartUtc?: ISODateTimeUTC;
+  currentPeriodEndUtc?: ISODateTimeUTC;
+}
+
+export interface UpdateBillingProfileRequestDto {
+  billingLegalName: string;
+  billingEmail: string;
+  billingAddress?: string;
+  taxRcNumber?: string;
+  billingContactPhone?: string;
+}
+
+export interface GracePeriodSettingsDto {
+  defaultGracePeriodDays: number; // 0..90 (FR-015)
+  gracePeriodPermissions: Partial<GracePeriodPermissionMatrix>;
+  expiredPermissions: Partial<GracePeriodPermissionMatrix>;
+}
+
+export interface GracePeriodOverrideRequestDto {
+  overrideGracePeriodDays: number | null; // null clears (FR-015)
+  justification: string; // 10..300 chars, mandatory
+}
+
+export interface SelectSubscriptionPlanRequestDto {
+  planId: UUID; // wire: plan_id; parks in PENDING_PAYMENT until F-67
+  billingLegalName?: string; // required for a first subscription
+  billingEmail?: string;
+  billingAddress?: string;
+  taxRcNumber?: string;
+  billingContactPhone?: string;
+}
+
 export interface InitiateSubscriptionPaymentRequestDto {
   selectedPlanId: UUID;
   idempotencyReference: string; // Client/Server idempotency key (DAT-07, DAT-09)

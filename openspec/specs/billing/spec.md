@@ -3,50 +3,53 @@
 ## Purpose
 
 Behavioral index for subscription access enforcement (F-70) as implemented at
-request time by the five-gate policy enforcement point. The payment lifecycle
-(F-67–F-69) and the scheduled expiry evaluation are not built: the gate reads a
-subscription status the platform does not populate yet (`null`), so it currently
-allows all traffic. The normative requirements and acceptance criteria live in
-`/docs`; this file records only what shipped and points back by ID.
+request time by the five-gate policy enforcement point, fed by real F-03/F-04
+subscription state (populated at login, refreshed per request, reconciled for
+grace/expiry). The payment lifecycle (F-67–F-69) is not built. The normative
+requirements and acceptance criteria live in `/docs`; this file records only
+what shipped and points back by ID.
 
 ## Requirements
 
 ### Requirement: [FR-243] Subscription state gates restricted operations
-The system SHALL enforce the subscription permission policy at request time,
-allowing full access while the subscription is `ACTIVE` or in `GRACE_PERIOD` and
-blocking restricted writes once it is `EXPIRED`, `PENDING_PAYMENT` or
-`CANCELLED`.
+The system SHALL enforce the subscription permission policy at request
+time using the institution's real F-03/F-04 state — populated at login
+and refreshed on every session resolution (reconciling grace/expiry) —
+allowing full access while `ACTIVE` or in `GRACE_PERIOD` and blocking
+restricted writes once `EXPIRED`, `PENDING_PAYMENT`, or `CANCELLED`.
+Institutions without a subscription row remain unenforced (`null`).
 
 #### Scenario: Expired subscription blocks academic writes (AC-F70-02)
-- **WHEN** an institution's subscription is restricted and a non-admin actor attempts a write operation
-- **THEN** the request is rejected with `SUBSCRIPTION_EXPIRED_RESTRICTED` before the operation runs
+- **WHEN** an institution's subscription is `EXPIRED` and a non-admin
+  actor attempts a write operation
+- **THEN** the request is rejected with `SUBSCRIPTION_EXPIRED_RESTRICTED`
+  before the operation runs
 
 #### Scenario: Grace period keeps full academic access (AC-F70-01)
 - **WHEN** the subscription is in `GRACE_PERIOD`
-- **THEN** read and write operations proceed under the configured grace policy
+- **THEN** read and write operations proceed, with an expiry warning and
+  grace countdown exposed on the billing view
 
-#### Scenario: Unpopulated status enforces nothing
-- **WHEN** the subscription status has not been populated
-- **THEN** no subscription policy is enforced
+#### Scenario: Renewal unblocks without re-login
+- **WHEN** a Platform Admin manually renews an expired subscription
+- **THEN** the institution's existing sessions pass the gate on the next
+  request
 
-_Note: Scheduled transitions in institutional timezones (BR-NEW-01) and admin warnings/notifications in AC-F70-01 are F-70 work not yet built; only request-time enforcement ships._
-_Source: `docs/clario_mvp_feature_specification5.md` §F-70 · FR-243 · AC-F70-01, AC-F70-02 · BR-NEW-01, OD-06 · code: `backend/src/modules/access-control/pep.policy.ts`_
+_Source: `docs/clario_mvp_feature_specification5.md` §F-70 · FR-243 · AC-F70-01, AC-F70-02 · code: `backend/src/modules/access-control/pep.policy.ts`, `backend/src/modules/auth`_
 
 ### Requirement: [FR-244] Data preservation and billing access during restriction
-The system SHALL preserve academic data and audit records during `GRACE_PERIOD`
-or `EXPIRED` states, keep reads and data export available, and always allow an
-Institutional Admin to reach billing, renewal and data-export routes.
-
-#### Scenario: Reads and export survive expiry (AC-F70-02)
-- **WHEN** the subscription is `EXPIRED`
-- **THEN** read requests and data export still succeed while writes are blocked
+The system SHALL preserve academic data and audit records during
+`GRACE_PERIOD` or `EXPIRED` states, keep reads and data export
+available, and always allow an Institutional Admin to reach billing,
+renewal, and data-export routes (`/api/v1/institution/billing/*` is
+classified non-confidential and billing-exempt).
 
 #### Scenario: Institutional Admin can always renew
-- **WHEN** an Institutional Admin in an expired institution calls a billing, renewal or data-export route
+- **WHEN** an Institutional Admin in an expired institution updates the
+  billing profile or selects a plan
 - **THEN** the request is allowed so renewal can complete
 
-_Source: `docs/clario_mvp_feature_specification5.md` §F-70 · FR-244 · AC-F70-02 · NFR-BKP · code: `backend/src/modules/access-control/pep.policy.ts`_
-
+_Source: `docs/clario_mvp_feature_specification5.md` §F-70 · FR-244 · AC-F70-02 · code: `backend/src/modules/access-control/pep.policy.ts`_
 ### Requirement: [FR-245] Policy driven by configuration
 The system SHALL classify billing/renewal and confidential routes from
 configuration rather than per-route policy code.

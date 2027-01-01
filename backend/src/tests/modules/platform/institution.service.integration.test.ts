@@ -17,6 +17,7 @@ import { ERROR_CODES } from "../../../errors/error-codes.js";
 import { PrismaClient } from "../../../generated/prisma/client.js";
 import { appendAuditRecord } from "../../../infrastructure/audit/audit-writer.js";
 import {
+  withInstitutionScopeTransaction,
   withTenantTransaction,
   type TenantContext,
 } from "../../../infrastructure/database/tenant-transaction.js";
@@ -132,6 +133,10 @@ beforeAll(async () => {
     dependencies: {
       prisma: db,
       runInTenantTransaction,
+      runInInstitutionScopeTransaction: (institutionId, handler) =>
+        withInstitutionScopeTransaction(institutionId, handler, {
+          client: db,
+        }),
       auditWriter: { appendAuditRecord },
       payloadCipher: cipher,
       sessionStore: { delete: async () => undefined },
@@ -331,6 +336,10 @@ describe("InstitutionService.createInstitution (FR-001, FR-002, AC-F01-01)", () 
       dependencies: {
         prisma: db,
         runInTenantTransaction,
+        runInInstitutionScopeTransaction: (institutionId, handler) =>
+          withInstitutionScopeTransaction(institutionId, handler, {
+            client: db,
+          }),
         auditWriter: {
           appendAuditRecord: () => {
             throw new Error("simulated audit failure");

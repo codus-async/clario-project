@@ -79,6 +79,11 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       basis: "user administration (FR-230 metadata)",
     },
     {
+      prefix: "/api/v1/institution/billing",
+      classification: "non_confidential",
+      basis: "IA subscription/billing routes stay reachable (FR-011, FR-244)",
+    },
+    {
       prefix: "/api/v1/billing",
       classification: "non_confidential",
       basis: "IA billing/export routes stay reachable (FR-244)",
@@ -683,9 +688,9 @@ function subscriptionDetail(status: SubscriptionStatus): string {
  * `EXPIRED`, `PENDING_PAYMENT` and `CANCELLED` block **writes only** — reads
  * and data export stay available so nothing is lost. Platform Admin sessions
  * and an Institutional Admin's billing/renewal/data-export routes are always
- * reachable so renewal can actually happen. `null` means F-70 has not
- * populated a status yet (login writes `null` until then), so no policy is
- * enforced.
+ * reachable so renewal can actually happen. `null` means the institution has
+ * no subscription row yet (F-03), so no policy is enforced until one is
+ * assigned; login/session resolution populate the real status otherwise.
  */
 export function evaluateSubscription(
   context: AuthSessionContext,

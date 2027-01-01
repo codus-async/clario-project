@@ -16,6 +16,7 @@ import { AppError } from "../../../errors/app-error.js";
 import { PrismaClient } from "../../../generated/prisma/client.js";
 import { appendAuditRecord } from "../../../infrastructure/audit/audit-writer.js";
 import {
+  withInstitutionScopeTransaction,
   withTenantTransaction,
   type TenantContext,
 } from "../../../infrastructure/database/tenant-transaction.js";
@@ -114,6 +115,10 @@ beforeAll(async () => {
     dependencies: {
       prisma: db,
       runInTenantTransaction,
+      runInInstitutionScopeTransaction: (institutionId, handler) =>
+        withInstitutionScopeTransaction(institutionId, handler, {
+          client: db,
+        }),
       auditWriter: { appendAuditRecord },
       payloadCipher: new PayloadCipher(TEST_CIPHER_KEY),
       sessionStore: {

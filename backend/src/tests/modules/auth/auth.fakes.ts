@@ -35,6 +35,7 @@ import type {
   SessionRecord,
   SessionRepository,
   SessionStore,
+  SubscriptionStateRecord,
   UserRepository,
   VerificationSlot,
 } from "../../../modules/auth/auth.ports.js";
@@ -131,6 +132,15 @@ export class FakeInstitutionRepository implements InstitutionRepository {
         (institution) => institution.id === institutionId,
       ) ?? null
     );
+  }
+
+  /** Programmable F-03 state per institution id; absent = no subscription. */
+  subscriptionStates = new Map<string, SubscriptionStateRecord>();
+
+  async findSubscriptionState(
+    institution: InstitutionRecord,
+  ): Promise<SubscriptionStateRecord | null> {
+    return this.subscriptionStates.get(institution.id) ?? null;
   }
 }
 

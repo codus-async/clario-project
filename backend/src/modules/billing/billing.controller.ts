@@ -5,13 +5,27 @@ import { ERROR_CODES } from "../../errors/error-codes.js";
 import {
   getValidatedBody,
   getValidatedParams,
+  getValidatedQuery,
 } from "../../middleware/request-validation.js";
+import { RoleCode } from "@clario/shared-contracts";
 import type {
   CreateSubscriptionPlanBody,
   PlanIdParams,
   UpdateSubscriptionPlanBody,
 } from "./schemas/subscription-plan.schemas.js";
 import type { SubscriptionPlanService } from "./subscription-plan.service.js";
+import type { SubscriptionService } from "./subscription.service.js";
+import type {
+  AssignSubscriptionBody,
+  ChangeSubscriptionStatusBody,
+  GraceOverrideBody,
+  InstitutionIdParams,
+  ListSubscriptionsQuery,
+  SelectPlanBody,
+  SubscriptionIdParams,
+  UpdateBillingProfileBody,
+  UpdateGracePeriodSettingsBody,
+} from "./schemas/subscription.schemas.js";
 import type { BillingActor } from "./subscription-plan.types.js";
 
 /**
@@ -32,12 +46,25 @@ function normalizeActorIp(ip: string | undefined): string | null {
 
 export interface BillingControllerDeps {
   subscriptionPlanService: SubscriptionPlanService;
+  subscriptionService: SubscriptionService;
 }
 
 export interface BillingController {
   createPlan: RequestHandler;
   listPlans: RequestHandler;
   updatePlan: RequestHandler;
+  // F-03/F-04 platform surfaces
+  listSubscriptions: RequestHandler;
+  assignSubscription: RequestHandler;
+  changeSubscriptionStatus: RequestHandler;
+  updatePlatformBillingProfile: RequestHandler;
+  getGracePeriodSettings: RequestHandler;
+  updateGracePeriodSettings: RequestHandler;
+  setGraceOverride: RequestHandler;
+  // F-03 institution surfaces (own tenant, INSTITUTIONAL_ADMIN)
+  getInstitutionBilling: RequestHandler;
+  updateInstitutionBillingProfile: RequestHandler;
+  selectPlan: RequestHandler;
 }
 
 function requireRequestScope(req: Request): {
@@ -102,5 +129,138 @@ export function createBillingController(
     res.status(200).json(plan);
   };
 
-  return { createPlan, listPlans, updatePlan };
+
+  const listSubscriptions: RequestHandler = async (req, res) => {
+    const query = getValidatedQuery<ListSubscriptionsQuery>(req);
+    res.status(200).json(await deps.subscriptionService.listSubscriptions({ query }));
+  };
+
+  const assignSubscription: RequestHandler = async (req, res) => {
+    const { institution_id } = getValidatedParams<InstitutionIdParams>(req);
+    const body = getValidatedBody<AssignSubscriptionBody>(req);
+    const { auth } = requireRequestScope(req);
+    const result = await deps.subscriptionService.assignSubscription({
+      institutionId: institution_id,
+      body,
+      actor: actorFrom(req, auth),
+    });
+    res.status(201).json(result);
+  };
+
+  const changeSubscriptionStatus: RequestHandler = async (req, res) => {
+    const { subscription_id } = getValidatedParams<SubscriptionIdParams>(req);
+    const body = getValidatedBody<ChangeSubscriptionStatusBody>(req);
+    const { auth } = requireRequestScope(req);
+    const result = await deps.subscriptionService.changeSubscriptionStatus({
+      subscriptionId: subscription_id,
+      body,
+      actor: actorFrom(req, auth),
+    });
+    res.status(200).json(result);
+  };
+
+  const updatePlatformBillingProfile: RequestHandler = async (req, res) => {
+    const { subscription_id } = getValidatedParams<SubscriptionIdParams>(req);
+    const body = getValidatedBody<UpdateBillingProfileBody>(req);
+    const { auth } = requireRequestScope(req);
+    const result = await deps.subscriptionService.updateBillingProfile({
+      subscriptionId: subscription_id,
+      body,
+      actor: actorFrom(req, auth),
+    });
+    res.status(200).json(result);
+  };
+
+  const getGracePeriodSettings: RequestHandler = async (_req, res) => {
+    res.status(200).json(await deps.subscriptionService.getGracePeriodSettings());
+  };
+
+  const updateGracePeriodSettings: RequestHandler = async (req, res) => {
+    const body = getValidatedBody<UpdateGracePeriodSettingsBody>(req);
+    const { context, auth } = requireRequestScope(req);
+    const result = await deps.subscriptionService.updateGracePeriodSettings({
+      body,
+      actor: actorFrom(req, auth),
+      tenantContext: context,
+    });
+    res.status(200).json(result);
+  };
+
+  const setGraceOverride: RequestHandler = async (req, res) => {
+    const { subscription_id } = getValidatedParams<SubscriptionIdParams>(req);
+    const body = getValidatedBody<GraceOverrideBody>(req);
+    const { auth } = requireRequestScope(req);
+    const result = await deps.subscriptionService.setGraceOverride({
+      subscriptionId: subscription_id,
+      body,
+      actor: actorFrom(req, auth),
+    });
+    res.status(200).json(result);
+  };
+
+  // Institution billing is INSTITUTIONAL_ADMIN-only (F-03 §F); the tenant is
+  // always the session's own institution (BR-01, AC-F03-03) — no path or
+  // body field can address another tenant.
+  function requireInstitutionalAdmin(req: Request): {
+    institutionId: string;
+    auth: NonNullable<Request["authContext"]>;
+  } {
+    const { auth } = requireRequestScope(req);
+    if (
+      auth.activeRole !== RoleCode.INSTITUTIONAL_ADMIN ||
+      auth.institutionId === null
+    ) {
+      throw new AppError(
+        ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
+        "Institution billing routes require an active INSTITUTIONAL_ADMIN role (F-03).",
+      );
+    }
+    return { institutionId: auth.institutionId, auth };
+  }
+
+  const getInstitutionBilling: RequestHandler = async (req, res) => {
+    const { institutionId } = requireInstitutionalAdmin(req);
+    const result = await deps.subscriptionService.getInstitutionBilling({
+      institutionId,
+    });
+    res.status(200).json(result);
+  };
+
+  const updateInstitutionBillingProfile: RequestHandler = async (req, res) => {
+    const { institutionId, auth } = requireInstitutionalAdmin(req);
+    const body = getValidatedBody<UpdateBillingProfileBody>(req);
+    const result = await deps.subscriptionService.updateBillingProfile({
+      institutionId,
+      body,
+      actor: actorFrom(req, auth),
+    });
+    res.status(200).json(result);
+  };
+
+  const selectPlan: RequestHandler = async (req, res) => {
+    const { institutionId, auth } = requireInstitutionalAdmin(req);
+    const body = getValidatedBody<SelectPlanBody>(req);
+    const result = await deps.subscriptionService.selectPlan({
+      institutionId,
+      body,
+      actor: actorFrom(req, auth),
+    });
+    res.status(201).json(result);
+  };
+
+  return {
+    createPlan,
+    listPlans,
+    updatePlan,
+    listSubscriptions,
+    assignSubscription,
+    changeSubscriptionStatus,
+    updatePlatformBillingProfile,
+    getGracePeriodSettings,
+    updateGracePeriodSettings,
+    setGraceOverride,
+    getInstitutionBilling,
+    updateInstitutionBillingProfile,
+    selectPlan,
+  };
 }

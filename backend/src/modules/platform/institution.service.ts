@@ -1,4 +1,4 @@
-import { TenantStatus } from "@clario/shared-contracts";
+import { SubscriptionStatus, TenantStatus } from "@clario/shared-contracts";
 
 import { Prisma, type role_code_enum, type tenant_status_enum } from "../../generated/prisma/client.js";
 
@@ -17,6 +17,10 @@ import {
   hashSingleUseToken,
 } from "../auth/auth.token.js";
 import { INSTITUTION_ONBOARDING_INVITATION_EVENT } from "../../infrastructure/outbox/outbox-events.js";
+import {
+  getGraceSettings,
+  reconcileSubscription,
+} from "../billing/subscription-reconcile.js";
 import type { PlatformDependencies } from "./deps.js";
 import {
   serializeInstitutionDetail,
@@ -24,6 +28,7 @@ import {
   toCursorPageMeta,
   toInstitutionListWire,
   type InstitutionRow,
+  type InstitutionSubscriptionSummaryWire,
 } from "./institution.serializer.js";
 import type {
   ChangeInstitutionStatusCommand,
@@ -374,9 +379,14 @@ export class InstitutionService {
     const hasMore = rows.length > query.limit;
     const page = hasMore ? rows.slice(0, query.limit) : rows;
     const counts = await this.activeUserCounts(page.map((row) => row.id));
+    const subscriptions = await this.subscriptionSummaries(page);
     const items = page.map((row) =>
       serializeInstitutionTenant(row, {
         activeUserCount: counts.get(row.id) ?? 0,
+        subscriptionStatus:
+          subscriptions.get(row.id)?.subscription_status ?? null,
+        maxUserCapacity:
+          subscriptions.get(row.id)?.contracted_max_users ?? null,
       }),
     );
     const last = page.at(-1) ?? null;
@@ -425,6 +435,32 @@ export class InstitutionService {
         ],
       );
 
+      const subscriptionRow =
+        await tx.institutional_subscriptions.findUnique({
+          where: { institution_id: institutionId },
+        });
+      let subscription: InstitutionSubscriptionSummaryWire | null = null;
+      if (subscriptionRow !== null) {
+        const settings = await getGraceSettings(tx);
+        const plan = await tx.subscription_plans.findUnique({
+          where: { id: subscriptionRow.plan_id },
+          select: { plan_name: true },
+        });
+        const reconciled = await reconcileSubscription(
+          tx,
+          subscriptionRow,
+          settings,
+          institution.timezone_iana,
+          new Date(),
+          {
+            institutionName: institution.name,
+            planName: plan?.plan_name ?? "Clario subscription",
+          },
+          this.deps.auditWriter,
+        );
+        subscription = toSubscriptionSummary(reconciled.row);
+      }
+
       return serializeInstitutionDetail(institution, {
         activeUserCount,
         structure: {
@@ -432,6 +468,7 @@ export class InstitutionService {
           department_count: departmentCount,
           programme_count: programmeCount,
         },
+        subscription,
       });
     });
   }
@@ -508,8 +545,13 @@ export class InstitutionService {
     }
 
     const counts = await this.activeUserCounts([institutionId]);
+    const subscriptions = await this.subscriptionSummaries([updated]);
     return serializeInstitutionTenant(updated, {
       activeUserCount: counts.get(institutionId) ?? 0,
+      subscriptionStatus:
+        subscriptions.get(institutionId)?.subscription_status ?? null,
+      maxUserCapacity:
+        subscriptions.get(institutionId)?.contracted_max_users ?? null,
     });
   }
 
@@ -603,8 +645,13 @@ export class InstitutionService {
     );
 
     const counts = await this.activeUserCounts([institutionId]);
+    const subscriptions = await this.subscriptionSummaries([updated]);
     return serializeInstitutionTenant(updated, {
       activeUserCount: counts.get(institutionId) ?? 0,
+      subscriptionStatus:
+        subscriptions.get(institutionId)?.subscription_status ?? null,
+      maxUserCapacity:
+        subscriptions.get(institutionId)?.contracted_max_users ?? null,
     });
   }
 
@@ -672,6 +719,52 @@ export class InstitutionService {
     });
   }
 
+  /**
+   * F-03 subscription summaries for a page of institutions (FR-005), each
+   * read/reconciled inside its own RLS scope (no platform read policy on
+   * `institutional_subscriptions`).
+   */
+  private async subscriptionSummaries(
+    rows: readonly InstitutionRow[],
+  ): Promise<Map<string, InstitutionSubscriptionSummaryWire>> {
+    const summaries = new Map<string, InstitutionSubscriptionSummaryWire>();
+    for (const institution of rows) {
+      const summary = await this.deps.runInInstitutionScopeTransaction(
+        institution.id,
+        async (tx) => {
+          const row = await tx.institutional_subscriptions.findUnique({
+            where: { institution_id: institution.id },
+          });
+          if (row === null) {
+            return null;
+          }
+          const settings = await getGraceSettings(tx);
+          const plan = await tx.subscription_plans.findUnique({
+            where: { id: row.plan_id },
+            select: { plan_name: true },
+          });
+          const reconciled = await reconcileSubscription(
+            tx,
+            row,
+            settings,
+            institution.timezone_iana,
+            new Date(),
+            {
+              institutionName: institution.name,
+              planName: plan?.plan_name ?? "Clario subscription",
+            },
+            this.deps.auditWriter,
+          );
+          return toSubscriptionSummary(reconciled.row);
+        },
+      );
+      if (summary !== null) {
+        summaries.set(institution.id, summary);
+      }
+    }
+    return summaries;
+  }
+
   /** Active-user counts for a page of institutions (`account_status = ACTIVE`). */
   private async activeUserCounts(
     institutionIds: string[],
@@ -707,3 +800,23 @@ export const INSTITUTION_EXPORT_EVENT_TYPE = EXPORT_EVENT_TYPE;
 export const INSTITUTION_EXPORT_TTL_MS = EXPORT_TTL_MS;
 
 export type { TenantContext };
+
+function toSubscriptionSummary(row: {
+  id: string;
+  plan_id: string;
+  subscription_status: string;
+  contracted_price_kobo: bigint;
+  contracted_max_users: number;
+  current_period_end: Date | null;
+  grace_period_end: Date | null;
+}): InstitutionSubscriptionSummaryWire {
+  return {
+    id: row.id,
+    plan_id: row.plan_id,
+    subscription_status: row.subscription_status as SubscriptionStatus,
+    contracted_price_kobo: Number(row.contracted_price_kobo),
+    contracted_max_users: row.contracted_max_users,
+    current_period_end_utc: row.current_period_end?.toISOString() ?? null,
+    grace_period_end_utc: row.grace_period_end?.toISOString() ?? null,
+  };
+}

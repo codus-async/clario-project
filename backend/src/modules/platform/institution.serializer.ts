@@ -10,9 +10,10 @@ import {
  * snake_case, matching the `/auth/*` style and the REST examples; the shared
  * `InstitutionTenantDto` remains the camelCase domain contract.
  *
- * Subscription status/capacity are honest `null`s until F-02/F-03 ship (D4) —
- * nothing is fabricated. `active_user_count` is supplied by the service from a
- * real `users` count.
+ * Subscription status/capacity come from the F-03 subscription row
+ * (reconciled for grace/expiry); institutions without one report honest
+ * `null`s. `active_user_count` is supplied by the service from a real
+ * `users` count.
  */
 
 /** The `institutions` columns the F-01 serialisers read. */
@@ -62,12 +63,22 @@ export interface InstitutionTenantWire {
 
 /**
  * `GET /platform/institutions/{id}` wire shape: the list row plus operational
- * metadata and aggregate structure counts. `subscription` is an explicit
- * `null` until F-02/F-03 ship (D4); no academic records are ever included
+ * metadata and aggregate structure counts. `subscription` summarises the
+ * F-03 row or is an explicit `null`; no academic records are ever included
  * (FR-023, SEC-15).
  */
+export interface InstitutionSubscriptionSummaryWire {
+  id: UUID;
+  plan_id: UUID;
+  subscription_status: SubscriptionStatus;
+  contracted_price_kobo: number;
+  contracted_max_users: number;
+  current_period_end_utc: string | null;
+  grace_period_end_utc: string | null;
+}
+
 export interface InstitutionDetailWire extends InstitutionTenantWire {
-  subscription: null;
+  subscription: InstitutionSubscriptionSummaryWire | null;
   structure: InstitutionStructureCounts;
   status_change_reason: string | null;
   termination_initiated_at_utc: string | null;
@@ -114,13 +125,16 @@ export function serializeInstitutionDetail(
   input: {
     activeUserCount: number;
     structure: InstitutionStructureCounts;
+    subscription?: InstitutionSubscriptionSummaryWire | null;
   },
 ): InstitutionDetailWire {
   return {
     ...serializeInstitutionTenant(institution, {
       activeUserCount: input.activeUserCount,
+      subscriptionStatus: input.subscription?.subscription_status ?? null,
+      maxUserCapacity: input.subscription?.contracted_max_users ?? null,
     }),
-    subscription: null,
+    subscription: input.subscription ?? null,
     structure: input.structure,
     status_change_reason: institution.status_change_reason,
     termination_initiated_at_utc:

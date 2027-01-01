@@ -10,7 +10,10 @@ import {
   mfaRouteGuard,
 } from "./modules/auth/auth.dependencies.js";
 import { policyEnforcementPoint } from "./modules/access-control/pep.dependencies.js";
-import { billingRouter } from "./modules/billing/billing.dependencies.js";
+import {
+  billingRouter,
+  institutionBillingRouter,
+} from "./modules/billing/billing.dependencies.js";
 import { platformRouter } from "./modules/platform/platform.dependencies.js";
 
 export function createApp(): Express {
@@ -43,6 +46,8 @@ export function createApp(): Express {
   // no institution route matches.
   app.use("/api/v1/platform", platformRouter);
   app.use("/api/v1/platform", billingRouter);
+  // F-03 institution billing (own tenant; controller requires IA role).
+  app.use("/api/v1/institution", institutionBillingRouter);
 
   app.use(errorHandler);
 
