@@ -13,6 +13,7 @@ import { AppError } from "../../errors/app-error.js";
 import { ERROR_CODES } from "../../errors/error-codes.js";
 import type { AllocationGroupService } from "./allocation-group.service.js";
 import type { CohortStudentService } from "./cohort-student.service.js";
+import type { SupervisorAssignmentService } from "./supervisor-assignment.service.js";
 import type { TopicProposalService } from "./topic-proposal.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
 import type {
@@ -35,6 +36,10 @@ import type {
   TopicDecisionBody,
   TopicProposalParams,
 } from "./schemas/topic-proposals.schemas.js";
+import type {
+  AssignSupervisorBody,
+  ListCoordinatorSupervisorsQuery,
+} from "./schemas/supervisor-assignment.schemas.js";
 import type {
   BulkImportCohortStudentsQuery,
   CohortStudentIdParams,
@@ -71,16 +76,20 @@ export interface CoordinatorController {
   listTopicProposals: RequestHandler;
   decideTopicProposal: RequestHandler;
   respondTopicAlternative: RequestHandler;
+  listSupervisors: RequestHandler;
+  assignSupervisor: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
   cohortStudentService: CohortStudentService;
   allocationGroupService: AllocationGroupService;
   topicProposalService: TopicProposalService;
+  supervisorAssignmentService: SupervisorAssignmentService;
 }): CoordinatorController {
   const cohortService = deps.cohortStudentService;
   const allocationService = deps.allocationGroupService;
   const topicService = deps.topicProposalService;
+  const supervisorService = deps.supervisorAssignmentService;
 
   const listStudents: RequestHandler = async (req, res) => {
     const scope = requireCoordinatorActor(req);
@@ -356,6 +365,24 @@ export function createCoordinatorController(deps: {
     );
   };
 
+  /** `GET /coordinator/supervisors` (F-24 selector, F-25-lite counts). */
+  const listSupervisors: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const query = getValidatedQuery<ListCoordinatorSupervisorsQuery>(req);
+    res
+      .status(200)
+      .json(await supervisorService.listSupervisors({ ...scope, query }));
+  };
+
+  /** `POST /coordinator/projects/assign-supervisor` (FR-081/FR-082). */
+  const assignSupervisor: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<AssignSupervisorBody>(req);
+    res
+      .status(201)
+      .json(await supervisorService.assignSupervisor({ ...scope, body }));
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -376,5 +403,7 @@ export function createCoordinatorController(deps: {
     listTopicProposals,
     decideTopicProposal,
     respondTopicAlternative,
+    listSupervisors,
+    assignSupervisor,
   };
 }

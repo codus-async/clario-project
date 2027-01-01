@@ -1,6 +1,7 @@
 import type {
   ProjectLifecycleStatus,
   ProjectType,
+  SupervisorEligibilityStatus,
   TopicProposalStatus,
 } from "@clario/shared-contracts";
 
@@ -108,6 +109,8 @@ export interface CoordinatorTopicMonitoringItemWire {
   latest_iteration_number: number | null;
   latest_submitted_at: string | null;
   assigned_supervisor_name: string | null;
+  /** FR-055 flag for F-27; null when unassigned. */
+  assigned_supervisor_eligibility_status: SupervisorEligibilityStatus | null;
 }
 
 export interface CoordinatorTopicMonitoringListWire {

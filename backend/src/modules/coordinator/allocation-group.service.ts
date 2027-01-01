@@ -5,6 +5,7 @@ import {
   StudentCohortStatus,
   TopicProposalStatus,
   UserAccountStatus,
+  type SupervisorEligibilityStatus,
   type AcademicEntityStatus,
   type ProjectLifecycleStatus,
 } from "@clario/shared-contracts";
@@ -407,8 +408,40 @@ export class AllocationGroupService {
         project_id: { in: projectIds },
         assignment_status: "ACTIVE",
       },
-      select: { project_id: true, supervisor_user_id: true },
+      select: {
+        project_id: true,
+        supervisor_user_id: true,
+        supervisor_record_id: true,
+      },
     });
+    const supervisorRecords =
+      assignments.length === 0
+        ? []
+        : await tx.supervisor_records.findMany({
+            where: {
+              institution_id: institutionId,
+              id: {
+                in: [
+                  ...new Set(
+                    assignments.map((row) => row.supervisor_record_id),
+                  ),
+                ],
+              },
+            },
+            select: { id: true, eligibility_status: true },
+          });
+    const eligibilityByRecord = new Map(
+      supervisorRecords.map((row) => [
+        row.id,
+        row.eligibility_status as SupervisorEligibilityStatus,
+      ]),
+    );
+    const supervisorEligibilityByProject = new Map(
+      assignments.map((row) => [
+        row.project_id,
+        eligibilityByRecord.get(row.supervisor_record_id) ?? null,
+      ]),
+    );
     const supervisors = await this.loadUsers(
       tx,
       institutionId,
@@ -458,6 +491,8 @@ export class AllocationGroupService {
         topicStatus: topicStatusByProject.get(group.project_id) ?? null,
         assignedSupervisorName:
           supervisorNameByProject.get(group.project_id) ?? null,
+        assignedSupervisorEligibilityStatus:
+          supervisorEligibilityByProject.get(group.project_id) ?? null,
         members: roster,
       });
     });
