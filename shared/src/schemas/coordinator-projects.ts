@@ -5,6 +5,10 @@ import {
   studentCohortStatusSchema,
   topicProposalStatusSchema,
 } from "./domain-enums.js";
+import {
+  bulkUserImportCapacitySchema,
+  bulkUserImportRowErrorSchema,
+} from "./institution-users.js";
 import { cursorPaginationMetaSchema } from "./pagination.js";
 import { isoDateTimeUtcSchema } from "./scalars.js";
 
@@ -58,6 +62,59 @@ export const studentCohortRegistrationListDtoSchema = z.object({
 });
 export type StudentCohortRegistrationListDtoInput = z.infer<
   typeof studentCohortRegistrationListDtoSchema
+>;
+
+/**
+ * F-19 bulk cohort CSV import (Slice 4 Step 2), mirroring the settled F-13
+ * bulk contract: UTF-8, header row required, columns in any order, atomic
+ * all-or-nothing with a dry-run preview and a per-row error report that
+ * never echoes cell values. Required columns are `full_name`, `email`,
+ * `matriculation_number`, `is_under_18`; optional columns are
+ * `guardian_name`, `guardian_email`, `guardian_consent_status` (record-only,
+ * OD-22). Programme/session/tenant columns are rejected explicitly — scope
+ * comes from the coordinator's appointment (BR-03). A row matching an
+ * existing STUDENT user by email + matriculation number registers that user
+ * (no capacity consumed); any other row creates a new INVITED student under
+ * the capacity gate. `is_under_18` accepts true/false/yes/no/1/0.
+ */
+export const BULK_COHORT_IMPORT_MAX_ROWS = 1000;
+/** 2 MiB, identical to the F-13 bulk cap. */
+export const BULK_COHORT_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const BULK_COHORT_IMPORT_REQUIRED_COLUMNS = [
+  "full_name",
+  "email",
+  "matriculation_number",
+  "is_under_18",
+] as const;
+export const BULK_COHORT_IMPORT_OPTIONAL_COLUMNS = [
+  "guardian_name",
+  "guardian_email",
+  "guardian_consent_status",
+] as const;
+
+/**
+ * Validation preview (dry-run) and atomic import result for the bulk cohort
+ * import. `existingStudentRows` / `newStudentRows` classify the rows that
+ * passed validation; `capacity.requestedUsers` counts only the new users
+ * the batch would create. The report never echoes submitted cell values.
+ */
+export const bulkCohortImportReportDtoSchema = z.object({
+  dryRun: z.boolean(),
+  valid: z.boolean(),
+  totalRows: z.number().int().nonnegative(),
+  validRows: z.number().int().nonnegative(),
+  errorRows: z.number().int().nonnegative(),
+  errors: z.array(bulkUserImportRowErrorSchema),
+  capacity: bulkUserImportCapacitySchema,
+  existingStudentRows: z.number().int().nonnegative(),
+  newStudentRows: z.number().int().nonnegative(),
+  importId: uuidSchema.nullable(),
+  createdCount: z.number().int().nonnegative(),
+  createdRegistrationIds: z.array(uuidSchema),
+  createdUserIds: z.array(uuidSchema),
+});
+export type BulkCohortImportReportDtoInput = z.infer<
+  typeof bulkCohortImportReportDtoSchema
 >;
 
 /**

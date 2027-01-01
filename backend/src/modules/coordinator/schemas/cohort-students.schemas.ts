@@ -172,3 +172,42 @@ export const removeCohortStudentBodySchema = z.strictObject({});
 export type RemoveCohortStudentBody = z.infer<
   typeof removeCohortStudentBodySchema
 >;
+
+/**
+ * `POST /coordinator/students/bulk-import` query (F-19 bulk cohort CSV,
+ * Slice 4 Step 2). Mirrors the F-13 contract: dry-run is a query flag, not
+ * a form field, so the multipart body carries exactly one file part; the
+ * preview step is `?dry_run=true`, the confirm step repeats the upload
+ * without it (stateless, no server-side staging of uploaded personal data).
+ * REST folds bulk into `POST /coordinator/students`; the sub-route is the
+ * documented deviation (plan decision 4).
+ */
+export const bulkImportCohortStudentsQuerySchema = z.strictObject({
+  dry_run: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+});
+export type BulkImportCohortStudentsQuery = z.infer<
+  typeof bulkImportCohortStudentsQuerySchema
+>;
+
+/**
+ * One parsed cohort CSV data row, after cell-level decoding (boolean flag,
+ * empty optional cells as null). Field rules are identical to the
+ * new-student registration shape; a row matching an existing STUDENT user
+ * by email + matriculation number registers that user instead of creating
+ * one, so the identity fields are always present in the file.
+ */
+export const bulkImportCohortStudentRowSchema = z.strictObject({
+  full_name: fullNameSchema,
+  email: emailSchema("email"),
+  matriculation_number: matriculationNumberSchema,
+  is_under_18: z.boolean(),
+  guardian_name: guardianNameSchema.nullable(),
+  guardian_email: emailSchema("guardian_email").nullable(),
+  guardian_consent_status: guardianConsentStatusSchema.optional(),
+});
+export type BulkImportCohortStudentRow = z.infer<
+  typeof bulkImportCohortStudentRowSchema
+>;
