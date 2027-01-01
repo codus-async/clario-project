@@ -1,7 +1,9 @@
+import { env } from "../../config/env.js";
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { appendAuditRecord } from "../../infrastructure/audit/audit-writer.js";
 import { prisma } from "../../infrastructure/database/prisma.js";
 import { withTenantTransaction } from "../../infrastructure/database/tenant-transaction.js";
+import { PayloadCipher } from "../../infrastructure/security/payload-cipher.js";
 
 /**
  * Composition root for the coordinator module (Slice 4, Modules C/D).
@@ -10,12 +12,14 @@ import { withTenantTransaction } from "../../infrastructure/database/tenant-tran
  * topic proposals and supervision history to the session's tenant
  * (AGENTS.md §3.1); audit rows commit with the mutation and side effects
  * leave only through the transactional outbox (F-71). Steps 1–6 add their
- * services against these dependencies; Step 0 wires the routers only.
+ * services against these dependencies.
  */
 export interface CoordinatorDependencies {
   prisma: PrismaClient;
   runInTenantTransaction: typeof withTenantTransaction;
   auditWriter: { appendAuditRecord: typeof appendAuditRecord };
+  /** AES-256-GCM envelope cipher for outbox-carried invitation tokens (F-71). */
+  payloadCipher: Pick<PayloadCipher, "encrypt">;
 }
 
 export function createCoordinatorDependencies(
@@ -25,6 +29,7 @@ export function createCoordinatorDependencies(
     prisma,
     runInTenantTransaction: withTenantTransaction,
     auditWriter: { appendAuditRecord },
+    payloadCipher: new PayloadCipher(env.OUTBOX_PAYLOAD_ENCRYPTION_KEY),
   };
   return { ...defaults, ...overrides };
 }
