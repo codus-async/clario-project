@@ -19,6 +19,7 @@ import {
 import { baseLogger } from "../../infrastructure/logging/logger.js";
 import { COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT } from "../../infrastructure/outbox/outbox-events.js";
 import type { InstitutionDependencies } from "./deps.js";
+import { acquireInstitutionLifecycleLock } from "./institution-capacity.js";
 import type { InstitutionActor } from "./institution.types.js";
 import {
   serializeCoordinatorAppointment,
@@ -207,7 +208,7 @@ export class InstitutionAssignmentService {
     tx: Tx,
     institutionId: string,
   ): Promise<void> {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`clario:institution-users:${institutionId}`}))`;
+    await acquireInstitutionLifecycleLock(tx, institutionId);
   }
 
   /** Actor IA re-check inside the lock (concurrent demotion takes effect). */

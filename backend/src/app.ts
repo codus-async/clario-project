@@ -16,6 +16,10 @@ import {
 } from "./modules/billing/billing.dependencies.js";
 import { institutionRouter } from "./modules/institution/institution.dependencies.js";
 import { platformRouter } from "./modules/platform/platform.dependencies.js";
+import {
+  coordinatorRouter,
+  projectsRouter,
+} from "./modules/coordinator/coordinator.dependencies.js";
 
 export function createApp(): Express {
   const app = express();
@@ -52,6 +56,12 @@ export function createApp(): Express {
   // F-09–F-13 institution structure + users (own tenant; controller requires IA
   // role, PEP enforces verified MFA + explicit route classification).
   app.use("/api/v1/institution", institutionRouter);
+  // Slice 4 coordinator + project surfaces (Modules C/D). Step 0 mounts the
+  // routers with no endpoints yet: the PEP already enforces coordinator
+  // appointment binding, verified MFA and confidential classification
+  // (IA/PA denied) on these prefixes; Steps 1–6 add the routes.
+  app.use("/api/v1/coordinator", coordinatorRouter);
+  app.use("/api/v1/projects", projectsRouter);
 
   app.use(errorHandler);
 

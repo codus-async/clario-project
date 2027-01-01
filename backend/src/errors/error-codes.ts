@@ -25,6 +25,14 @@ export const ERROR_CODES = {
     "BR_16_EXAMINER_SUPERVISOR_CONFLICT",
   BR_21_ASSESSMENT_LOCKED_POST_PUBLICATION:
     "BR_21_ASSESSMENT_LOCKED_POST_PUBLICATION",
+
+  // Slice 4 state conflicts (pinned in Step 0): the session-bound scope
+  // itself is not writable, distinct from field-validation errors for
+  // body-referenced archived/CLOSED records (F-15 precedent). Duplicate
+  // registration/allocation/group-code conflicts likewise stay
+  // VALIDATION_ERROR field errors (F-13/F-15 duplicate precedent).
+  CLOSED_ACADEMIC_SESSION_READ_ONLY: "CLOSED_ACADEMIC_SESSION_READ_ONLY",
+  PROGRAMME_ARCHIVED: "PROGRAMME_ARCHIVED",
 } as const;
 
 export type DocumentedErrorCode =
@@ -109,6 +117,14 @@ export const ERROR_METADATA: Record<
   BR_21_ASSESSMENT_LOCKED_POST_PUBLICATION: {
     status: 409,
     title: "Assessment Locked After Publication",
+  },
+  CLOSED_ACADEMIC_SESSION_READ_ONLY: {
+    status: 409,
+    title: "Closed Academic Session Is Read-Only",
+  },
+  PROGRAMME_ARCHIVED: {
+    status: 409,
+    title: "Programme Archived",
   },
   SERVICE_UNAVAILABLE: {
     status: 503,

@@ -1,0 +1,245 @@
+import { z } from "zod";
+
+import {
+  projectArrangementSchema,
+  studentCohortStatusSchema,
+  topicProposalStatusSchema,
+} from "./domain-enums.js";
+import { cursorPaginationMetaSchema } from "./pagination.js";
+import { isoDateTimeUtcSchema } from "./scalars.js";
+
+/**
+ * Slice 4 shared DTO schemas (Modules C/D, F-19–F-24 + F-27): cohort
+ * registration, topic proposals, allocation/groups and supervisor
+ * assignment. CamelCase DTOs mirror the reference contracts in
+ * `enums/contracts.ts`; the HTTP wire format stays snake_case, serialised
+ * by the backend coordinator module. Registered in Step 0 ahead of the
+ * endpoints (Steps 1–6) so every step validates against one contract.
+ *
+ * Approved Slice 4 defaults recorded here: allocate-first ordering
+ * (project shell → topic → supervisor, decision 1); exactly one designated
+ * group submitter, transferred atomically (decision 6 — narrows the
+ * reference DTO's "minimum 1"); one active topic proposal at a time with a
+ * revision chain (decision 9 — narrows FR-063's "one or more"); alternative
+ * topic acceptance produces a revised proposal for final supervisor
+ * sign-off, never auto-approval (decision 8); bulk supervisor assignment
+ * is all-or-nothing (decision 11); reassignment reason 10–500 chars
+ * (decision 12). FR-053 permitted supervision programmes and F-26 workload
+ * limits have no fields here — deferred (decisions 2–3).
+ */
+
+const uuidSchema = z.uuid();
+
+/** One cohort registration: a student in one (Programme, Session) (FR-059). */
+export const studentCohortRegistrationDtoSchema = z.object({
+  id: uuidSchema,
+  institutionId: uuidSchema,
+  programmeId: uuidSchema,
+  academicSessionId: uuidSchema,
+  studentUserId: uuidSchema,
+  fullName: z.string(),
+  email: z.string(),
+  matriculationNumber: z.string(),
+  cohortStatus: studentCohortStatusSchema,
+  arrangementType: projectArrangementSchema,
+  projectId: uuidSchema.nullable(),
+  groupId: uuidSchema.nullable(),
+  groupCode: z.string().nullable(),
+  isDesignatedSubmitter: z.boolean(),
+  assignedSupervisorName: z.string().nullable(),
+});
+export type StudentCohortRegistrationDtoInput = z.infer<
+  typeof studentCohortRegistrationDtoSchema
+>;
+
+export const studentCohortRegistrationListDtoSchema = z.object({
+  items: z.array(studentCohortRegistrationDtoSchema),
+  ...cursorPaginationMetaSchema.shape,
+});
+export type StudentCohortRegistrationListDtoInput = z.infer<
+  typeof studentCohortRegistrationListDtoSchema
+>;
+
+/**
+ * `POST /projects/{project_id}/topic-proposals` (FR-063). Field length
+ * rules from the F-20 spec detail: title 10–300, problem statement/abstract
+ * 50–3,000, objectives 20–2,000, methodology required, keywords optional.
+ * `parentProposalId` links a revision to the rejected proposal (FR-067).
+ */
+export const submitTopicProposalRequestDtoSchema = z.object({
+  parentProposalId: uuidSchema.optional(),
+  proposedTitle: z.string().trim().min(10).max(300),
+  problemStatement: z.string().trim().min(50).max(3000),
+  objectives: z.string().trim().min(20).max(2000),
+  methodology: z.string().trim().min(1),
+  keywords: z.array(z.string().trim().min(1).max(50)).max(20).optional(),
+});
+export type SubmitTopicProposalRequestDtoInput = z.infer<
+  typeof submitTopicProposalRequestDtoSchema
+>;
+
+/** One topic proposal iteration with its review outcome (FR-063–FR-068). */
+export const topicProposalDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  iterationNumber: z.number().int().positive(),
+  parentProposalId: uuidSchema.nullable(),
+  proposedTitle: z.string(),
+  problemStatement: z.string(),
+  objectives: z.string(),
+  methodology: z.string(),
+  keywords: z.array(z.string()),
+  submittedByUserId: uuidSchema,
+  submittedByFullName: z.string(),
+  submittedAtUtc: isoDateTimeUtcSchema,
+  status: topicProposalStatusSchema,
+  reviewedBySupervisorId: uuidSchema.nullable(),
+  reviewedAtUtc: isoDateTimeUtcSchema.nullable(),
+  supervisorFeedback: z.string().nullable(),
+  alternativeTopicTitle: z.string().nullable(),
+  alternativeTopicDescription: z.string().nullable(),
+  alternativeTopicRationale: z.string().nullable(),
+});
+export type TopicProposalDtoInput = z.infer<typeof topicProposalDtoSchema>;
+
+export const topicProposalListDtoSchema = z.object({
+  items: z.array(topicProposalDtoSchema),
+  ...cursorPaginationMetaSchema.shape,
+});
+export type TopicProposalListDtoInput = z.infer<
+  typeof topicProposalListDtoSchema
+>;
+
+/**
+ * `POST /projects/{project_id}/topic-proposals/{proposal_id}/decision`
+ * (FR-066): APPROVE, REJECT (feedback 20–2,000 mandatory, AC-F20-03) or
+ * SUGGEST_ALTERNATIVE (title/description/rationale mandatory).
+ */
+export const supervisorTopicDecisionRequestDtoSchema = z
+  .object({
+    decision: z.enum(["APPROVE", "REJECT", "SUGGEST_ALTERNATIVE"]),
+    supervisorFeedback: z.string().trim().min(20).max(2000).optional(),
+    alternativeTopicTitle: z.string().trim().min(10).max(300).optional(),
+    alternativeTopicDescription: z.string().trim().min(1).optional(),
+    alternativeTopicRationale: z.string().trim().min(1).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.decision === "REJECT" && value.supervisorFeedback === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["supervisorFeedback"],
+        message: "supervisorFeedback is required when rejecting a topic proposal.",
+      });
+    }
+    if (value.decision === "SUGGEST_ALTERNATIVE") {
+      for (const field of [
+        "alternativeTopicTitle",
+        "alternativeTopicDescription",
+        "alternativeTopicRationale",
+      ] as const) {
+        if (value[field] === undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: `${field} is required when suggesting an alternative topic.`,
+          });
+        }
+      }
+    }
+  });
+export type SupervisorTopicDecisionRequestDtoInput = z.infer<
+  typeof supervisorTopicDecisionRequestDtoSchema
+>;
+
+/**
+ * `POST .../topic-proposals/{proposal_id}/alternative-response` (FR-068,
+ * decision 8): ACCEPT creates a revised proposal from the alternative for
+ * final supervisor sign-off; DECLINE rejects the proposal awaiting revision.
+ */
+export const topicAlternativeResponseRequestDtoSchema = z.object({
+  response: z.enum(["ACCEPT", "DECLINE"]),
+});
+export type TopicAlternativeResponseRequestDtoInput = z.infer<
+  typeof topicAlternativeResponseRequestDtoSchema
+>;
+
+/**
+ * `POST /coordinator/groups` (FR-074): unique group code per
+ * (Programme, Session), at least two unallocated registered members, and
+ * exactly one designated submitter (decision 6) who must be a member.
+ */
+export const createProjectGroupRequestDtoSchema = z
+  .object({
+    groupCode: z.string().trim().min(1).max(100),
+    memberStudentRegistrationIds: z.array(uuidSchema).min(2),
+    designatedSubmitterRegistrationIds: z.array(uuidSchema).length(1),
+  })
+  .superRefine((value, ctx) => {
+    const members = new Set(value.memberStudentRegistrationIds);
+    if (members.size !== value.memberStudentRegistrationIds.length) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["memberStudentRegistrationIds"],
+        message: "memberStudentRegistrationIds must not contain duplicates.",
+      });
+    }
+    const submitter = value.designatedSubmitterRegistrationIds[0];
+    if (submitter !== undefined && !members.has(submitter)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["designatedSubmitterRegistrationIds"],
+        message: "The designated submitter must be a group member.",
+      });
+    }
+  });
+export type CreateProjectGroupRequestDtoInput = z.infer<
+  typeof createProjectGroupRequestDtoSchema
+>;
+
+/**
+ * `PUT /coordinator/groups/{group_id}/submitter` (FR-078): full-set
+ * replacement holding exactly one designated submitter (decision 6),
+ * transferred atomically with immediate effect.
+ */
+export const updateGroupSubmitterAuthorityRequestDtoSchema = z.object({
+  designatedSubmitterRegistrationIds: z.array(uuidSchema).length(1),
+});
+export type UpdateGroupSubmitterAuthorityRequestDtoInput = z.infer<
+  typeof updateGroupSubmitterAuthorityRequestDtoSchema
+>;
+
+/**
+ * `POST /coordinator/projects/assign-supervisor` (FR-081/FR-082): single
+ * or bulk assignment, all-or-nothing (decision 11); every project must
+ * have a current submitted topic proposal (BR-05).
+ */
+export const assignSupervisorRequestDtoSchema = z
+  .object({
+    projectIds: z.array(uuidSchema).min(1),
+    supervisorRecordId: uuidSchema,
+  })
+  .superRefine((value, ctx) => {
+    if (new Set(value.projectIds).size !== value.projectIds.length) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["projectIds"],
+        message: "projectIds must not contain duplicates.",
+      });
+    }
+  });
+export type AssignSupervisorRequestDtoInput = z.infer<
+  typeof assignSupervisorRequestDtoSchema
+>;
+
+/**
+ * `POST /coordinator/projects/{project_id}/reassign-supervisor`
+ * (FR-084/FR-085): mandatory reason 10–500 chars (decision 12); the new
+ * supervisor must be AVAILABLE and differ from the current one.
+ */
+export const reassignSupervisorRequestDtoSchema = z.object({
+  newSupervisorRecordId: uuidSchema,
+  reassignmentReason: z.string().trim().min(10).max(500),
+});
+export type ReassignSupervisorRequestDtoInput = z.infer<
+  typeof reassignSupervisorRequestDtoSchema
+>;

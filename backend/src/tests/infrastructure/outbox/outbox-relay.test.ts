@@ -13,11 +13,20 @@ import {
 } from "../../../infrastructure/outbox/email-templates.js";
 import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+  COHORT_REGISTRATION_NOTIFICATION_EVENT,
   COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
   INSTITUTIONAL_USER_INVITATION_EVENT,
   PLATFORM_ADMIN_INVITATION_EVENT,
+  PROJECT_GROUP_ASSIGNMENT_NOTIFICATION_EVENT,
+  PROJECT_GROUP_MEMBERSHIP_NOTIFICATION_EVENT,
+  PROJECT_GROUP_SUBMITTER_NOTIFICATION_EVENT,
   SUBSCRIPTION_STATUS_CHANGED_EVENT,
+  SUPERVISOR_ASSIGNMENT_NOTIFICATION_EVENT,
+  SUPERVISOR_REASSIGNMENT_NOTIFICATION_EVENT,
+  TOPIC_ALTERNATIVE_RESPONSE_NOTIFICATION_EVENT,
+  TOPIC_PROPOSAL_DECISION_NOTIFICATION_EVENT,
+  TOPIC_PROPOSAL_SUBMITTED_NOTIFICATION_EVENT,
 } from "../../../infrastructure/outbox/outbox-events.js";
 import {
   OutboxRelay,
@@ -329,6 +338,153 @@ describe("EmailTemplateRenderer (F-71)", () => {
     expect(message.eventType).toBe(
       COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT,
     );
+  });
+
+
+  it("renders every Slice 4 notification registered in Step 0 (summary + deep link only)", () => {
+    const renderer = new EmailTemplateRenderer({
+      cipher: new PayloadCipher(KEY),
+      appBaseUrl: "https://clario.example.edu/",
+    });
+    const base = {
+      institution_id: "11111111-1111-4111-8111-111111111111",
+      institution_name: "Example University",
+      email: "ada@example.edu",
+      full_name: "Ada Lovelace",
+      programme_name: "B.Sc. Computer Science",
+      programme_code: "CSC",
+      academic_session_label: "2026/2027",
+    };
+    const projectId = "33333333-3333-4333-8333-333333333333";
+    const cases: Array<{
+      eventType: string;
+      payload: Record<string, unknown>;
+      subjectContains: string;
+      textContains: string;
+    }> = [
+      {
+        eventType: COHORT_REGISTRATION_NOTIFICATION_EVENT,
+        payload: { ...base, matriculation_number: "CSC/2026/001" },
+        subjectContains: "cohort registration",
+        textContains: "CSC/2026/001",
+      },
+      {
+        eventType: PROJECT_GROUP_ASSIGNMENT_NOTIFICATION_EVENT,
+        payload: { ...base, group_code: "CSC-GRP-01" },
+        subjectContains: "CSC-GRP-01",
+        textContains: "assigned to project group CSC-GRP-01",
+      },
+      {
+        eventType: PROJECT_GROUP_SUBMITTER_NOTIFICATION_EVENT,
+        payload: {
+          ...base,
+          group_code: "CSC-GRP-01",
+          is_designated_submitter: true,
+        },
+        subjectContains: "submitter",
+        textContains: "designated submitter",
+      },
+      {
+        eventType: PROJECT_GROUP_MEMBERSHIP_NOTIFICATION_EVENT,
+        payload: { ...base, group_code: "CSC-GRP-01", change_kind: "REMOVED" },
+        subjectContains: "membership",
+        textContains: "removed from project group CSC-GRP-01",
+      },
+      {
+        eventType: TOPIC_PROPOSAL_SUBMITTED_NOTIFICATION_EVENT,
+        payload: { ...base, project_id: projectId },
+        subjectContains: "Topic proposal submitted",
+        textContains: "awaiting supervisor",
+      },
+      {
+        eventType: TOPIC_PROPOSAL_DECISION_NOTIFICATION_EVENT,
+        payload: { ...base, project_id: projectId, decision: "REJECT" },
+        subjectContains: "Topic proposal decision",
+        textContains: "rejected",
+      },
+      {
+        eventType: TOPIC_ALTERNATIVE_RESPONSE_NOTIFICATION_EVENT,
+        payload: { ...base, project_id: projectId, response: "ACCEPT" },
+        subjectContains: "Alternative topic response",
+        textContains: "final sign-off",
+      },
+      {
+        eventType: SUPERVISOR_ASSIGNMENT_NOTIFICATION_EVENT,
+        payload: {
+          ...base,
+          project_id: projectId,
+          recipient_kind: "STUDENT",
+          supervisor_full_name: "Dr. Okonkwo",
+          deep_link_path: "/student/project",
+        },
+        subjectContains: "Supervisor assignment",
+        textContains: "Dr. Okonkwo",
+      },
+      {
+        eventType: SUPERVISOR_REASSIGNMENT_NOTIFICATION_EVENT,
+        payload: {
+          ...base,
+          project_id: projectId,
+          recipient_kind: "FORMER_SUPERVISOR",
+          supervisor_full_name: "Dr. Okonkwo",
+        },
+        subjectContains: "Supervisor reassignment",
+        textContains: "access to that project has ended",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const message = renderer.render({
+        id: EVENT_ID,
+        institutionId: base.institution_id,
+        eventType: testCase.eventType,
+        aggregateType: "project",
+        aggregateId: projectId,
+        payload: testCase.payload,
+        createdAt: new Date("2027-01-01T00:00:00.000Z"),
+      });
+      expect(message.to).toBe("ada@example.edu");
+      expect(message.subject).toContain(testCase.subjectContains);
+      expect(message.text).toContain(testCase.textContains);
+      expect(message.text).toContain("B.Sc. Computer Science (CSC)");
+      expect(message.eventType).toBe(testCase.eventType);
+      expect(message.idempotencyKey).toBe(EVENT_ID);
+    }
+
+    // Producer-chosen deep links are honoured; external URLs are rejected.
+    const linked = renderer.render({
+      id: EVENT_ID,
+      institutionId: base.institution_id,
+      eventType: SUPERVISOR_ASSIGNMENT_NOTIFICATION_EVENT,
+      aggregateType: "project",
+      aggregateId: projectId,
+      payload: {
+        ...base,
+        project_id: projectId,
+        recipient_kind: "SUPERVISOR",
+        supervisor_full_name: "Dr. Okonkwo",
+        deep_link_path: "/supervisor/projects",
+      },
+      createdAt: new Date("2027-01-01T00:00:00.000Z"),
+    });
+    expect(linked.text).toContain(
+      "https://clario.example.edu/supervisor/projects",
+    );
+    expect(() =>
+      renderer.render({
+        id: EVENT_ID,
+        institutionId: base.institution_id,
+        eventType: COHORT_REGISTRATION_NOTIFICATION_EVENT,
+        aggregateType: "student_registration",
+        aggregateId: projectId,
+        payload: {
+          ...base,
+          matriculation_number: "CSC/2026/001",
+          deep_link_path: "//evil.example.edu/phish",
+        },
+        createdAt: new Date("2027-01-01T00:00:00.000Z"),
+      }),
+    ).toThrow(/deep_link_path/);
   });
 
   it("refuses unregistered event types instead of guessing a template", () => {

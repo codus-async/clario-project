@@ -49,3 +49,48 @@ export const SUBSCRIPTION_STATUS_CHANGED_EVENT =
  */
 export const COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT =
   "COORDINATOR_APPOINTMENT_NOTIFICATION";
+
+/**
+ * Slice 4 project registration and allocation notifications (Modules C/D),
+ * registered in Step 0 ahead of their producers (Steps 1–6): an unknown
+ * event type wedges the relay, so producer and template must land together
+ * and registering early is safe. Payloads carry summary context plus a deep
+ * link only — never topic titles, feedback or other confidential academic
+ * content (FR-248). Email-only; in-app notifications (F-72) are deferred.
+ */
+
+/** Cohort registration notification to the student (F-19, FR-061). */
+export const COHORT_REGISTRATION_NOTIFICATION_EVENT =
+  "COHORT_REGISTRATION_NOTIFICATION";
+
+/** Group assignment notification to each member (F-22, FR-075). */
+export const PROJECT_GROUP_ASSIGNMENT_NOTIFICATION_EVENT =
+  "PROJECT_GROUP_ASSIGNMENT_NOTIFICATION";
+
+/** Designated-submitter transfer notification to the group (F-23, FR-078). */
+export const PROJECT_GROUP_SUBMITTER_NOTIFICATION_EVENT =
+  "PROJECT_GROUP_SUBMITTER_NOTIFICATION";
+
+/** Membership adjustment notification to affected students (F-22, FR-077). */
+export const PROJECT_GROUP_MEMBERSHIP_NOTIFICATION_EVENT =
+  "PROJECT_GROUP_MEMBERSHIP_NOTIFICATION";
+
+/** Topic submitted: notify coordinator or assigned supervisor (F-20, FR-064). */
+export const TOPIC_PROPOSAL_SUBMITTED_NOTIFICATION_EVENT =
+  "TOPIC_PROPOSAL_SUBMITTED_NOTIFICATION";
+
+/** Topic decision: notify the student/group (F-20, FR-066, F-75). */
+export const TOPIC_PROPOSAL_DECISION_NOTIFICATION_EVENT =
+  "TOPIC_PROPOSAL_DECISION_NOTIFICATION";
+
+/** Alternative-topic response: notify the supervisor (F-20, FR-068, F-75). */
+export const TOPIC_ALTERNATIVE_RESPONSE_NOTIFICATION_EVENT =
+  "TOPIC_ALTERNATIVE_RESPONSE_NOTIFICATION";
+
+/** Supervisor assignment: notify supervisor + student/group (F-24, FR-083). */
+export const SUPERVISOR_ASSIGNMENT_NOTIFICATION_EVENT =
+  "SUPERVISOR_ASSIGNMENT_NOTIFICATION";
+
+/** Supervisor reassignment: notify new + former + student/group (F-27, FR-085). */
+export const SUPERVISOR_REASSIGNMENT_NOTIFICATION_EVENT =
+  "SUPERVISOR_REASSIGNMENT_NOTIFICATION";
