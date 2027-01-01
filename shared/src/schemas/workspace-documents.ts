@@ -1,0 +1,196 @@
+import { z } from "zod";
+
+import {
+  DocumentCategory,
+  ExtensionRequestStatus,
+  LatePenaltyCalculationMode,
+  MilestoneType,
+  ProjectMilestoneState,
+  ReviewDecision,
+  DiscussionEntryType,
+} from "../enums/contracts.js";
+import {
+  allowedFileExtensionSchema,
+  allowedMimeTypeSchema,
+  fileSizeBytesSchema,
+  MAX_UPLOAD_FILE_SIZE_BYTES,
+} from "./files.js";
+import { isoDateTimeUtcSchema } from "./scalars.js";
+
+/**
+ * Slice 5 shared contracts (F-28–F-44, F-76–F-80), registered in Step 0
+ * (storage enabler) ahead of the milestone/workspace/submission endpoints
+ * so every later step validates against one contract.
+ *
+ * Approved Slice 5 defaults recorded here: single-shot streamed upload
+ * through the API with idempotency-token retry (decision 4), API-streamed
+ * downloads with no presigned URLs (decision 5), coordinator
+ * metadata-only visibility with extension evidence as the one download
+ * exception (decision 6), "Due Soon" = 72 hours before the effective
+ * deadline (decision 9), reminder thresholds fixed at 7d/3d/24h
+ * (decision 18), grace buffer affects penalty only, never `is_late`
+ * (decision 16), penalty rules non-retroactive and disabled by default
+ * (decision 17). F-39 individual assessment has no fields here —
+ * deferred to the assessment slice (decision 2).
+ */
+
+const uuidSchema = z.uuid();
+
+export { MAX_UPLOAD_FILE_SIZE_BYTES };
+
+/** Decision 9: a milestone is "Due Soon" within 72 hours of its deadline. */
+export const MILESTONE_DUE_SOON_THRESHOLD_HOURS = 72;
+
+/** Decision 18: fixed reminder thresholds before the effective deadline. */
+export const DEADLINE_REMINDER_THRESHOLDS_HOURS = [168, 72, 24] as const;
+
+export const documentCategorySchema = z.enum(DocumentCategory);
+export type DocumentCategoryInput = z.infer<typeof documentCategorySchema>;
+
+/** Mirrors `malware_scan_status_enum`; no TS enum exists in contracts.ts. */
+export const MALWARE_SCAN_STATUSES = [
+  "PENDING_SCAN",
+  "CLEAN",
+  "REJECTED_INFECTED",
+] as const;
+export const malwareScanStatusSchema = z.enum(MALWARE_SCAN_STATUSES);
+export type MalwareScanStatus = z.infer<typeof malwareScanStatusSchema>;
+
+export const milestoneTypeSchema = z.enum(MilestoneType);
+export const reviewDecisionSchema = z.enum(ReviewDecision);
+export const discussionEntryTypeSchema = z.enum(DiscussionEntryType);
+export const extensionRequestStatusSchema = z.enum(ExtensionRequestStatus);
+export const latePenaltyCalculationModeSchema = z.enum(
+  LatePenaltyCalculationMode,
+);
+
+/**
+ * Client-supplied upload idempotency token (DAT-05, decision 4): mapped
+ * onto the unique `storage_objects.upload_idempotency_token` /
+ * `submission_versions` token columns. A retry with the same token
+ * returns the original object instead of duplicating it.
+ */
+export const uploadIdempotencyTokenSchema = z
+  .string()
+  .trim()
+  .min(8)
+  .max(120);
+
+/** One stored document's metadata (F-76). Never carries bytes or keys. */
+export const storageObjectDtoSchema = z.object({
+  id: uuidSchema,
+  institutionId: uuidSchema,
+  projectId: uuidSchema,
+  uploadedByUserId: uuidSchema,
+  documentCategory: documentCategorySchema,
+  sanitizedFileName: z.string().min(1).max(255),
+  validatedExtension: allowedFileExtensionSchema,
+  validatedMimeType: allowedMimeTypeSchema,
+  fileSizeBytes: fileSizeBytesSchema,
+  sha256Checksum: z.string().regex(/^[0-9a-f]{64}$/),
+  malwareScanStatus: malwareScanStatusSchema,
+  isImmutableFormalVersion: z.boolean(),
+  createdAtUtc: isoDateTimeUtcSchema,
+});
+export type StorageObjectDtoInput = z.infer<typeof storageObjectDtoSchema>;
+
+/** Programme milestone configuration (F-29/F-30, Step 1). */
+export const programmeMilestoneDtoSchema = z.object({
+  id: uuidSchema,
+  institutionId: uuidSchema,
+  programmeId: uuidSchema,
+  academicSessionId: uuidSchema,
+  sequenceNumber: z.number().int().positive(),
+  title: z.string().min(1).max(150),
+  milestoneType: milestoneTypeSchema,
+  description: z.string().nullable(),
+  requirements: z.string().nullable(),
+  permittedExtensions: z.array(allowedFileExtensionSchema).min(1),
+  deadlineUtc: isoDateTimeUtcSchema,
+});
+export type ProgrammeMilestoneDtoInput = z.infer<
+  typeof programmeMilestoneDtoSchema
+>;
+
+/** Per-project milestone progress state (F-31, Steps 1–4). */
+export const projectMilestoneStateDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  milestoneId: uuidSchema,
+  sequenceNumber: z.number().int().positive(),
+  state: z.enum(ProjectMilestoneState),
+  effectiveDeadlineUtc: isoDateTimeUtcSchema,
+  isOverdue: z.boolean(),
+  isDueSoon: z.boolean(),
+  latestVersionNumber: z.number().int().nonnegative(),
+  approvedVersionId: uuidSchema.nullable(),
+});
+export type ProjectMilestoneStateDtoInput = z.infer<
+  typeof projectMilestoneStateDtoSchema
+>;
+
+/** One immutable formal submission version (F-32/F-35, Step 3). */
+export const submissionVersionDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  milestoneId: uuidSchema,
+  versionNumber: z.number().int().positive(),
+  parentVersionId: uuidSchema.nullable(),
+  storageObjectId: uuidSchema,
+  submittedByUserId: uuidSchema,
+  serverReceiptUtc: isoDateTimeUtcSchema,
+  isLate: z.boolean(),
+  lateDurationMinutes: z.number().int().nonnegative(),
+  lateDurationDaysCeil: z.number().int().nonnegative(),
+  revisionSummary: z.string().nullable(),
+  reviewDecision: reviewDecisionSchema,
+});
+export type SubmissionVersionDtoInput = z.infer<
+  typeof submissionVersionDtoSchema
+>;
+
+/** Version-bound feedback/discussion entry (F-33/F-34, Step 4; BR-27). */
+export const submissionDiscussionDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  submissionVersionId: uuidSchema,
+  entryType: discussionEntryTypeSchema,
+  authorUserId: uuidSchema,
+  body: z.string().min(1),
+  annotatedAttachmentObjectId: uuidSchema.nullable(),
+  createdAtUtc: isoDateTimeUtcSchema,
+});
+export type SubmissionDiscussionDtoInput = z.infer<
+  typeof submissionDiscussionDtoSchema
+>;
+
+/** Deadline extension request chain (F-42, Step 6). */
+export const deadlineExtensionRequestDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  milestoneId: uuidSchema,
+  originalEffectiveDeadlineUtc: isoDateTimeUtcSchema,
+  requestedNewDeadlineUtc: isoDateTimeUtcSchema,
+  status: extensionRequestStatusSchema,
+  supportingEvidenceObjectId: uuidSchema.nullable(),
+  requestedByUserId: uuidSchema,
+  requestedAtUtc: isoDateTimeUtcSchema,
+});
+export type DeadlineExtensionRequestDtoInput = z.infer<
+  typeof deadlineExtensionRequestDtoSchema
+>;
+
+/** Late-penalty policy per Programme+Session (F-44, Step 7; OD-05). */
+export const latePenaltyPolicyDtoSchema = z.object({
+  programmeId: uuidSchema,
+  academicSessionId: uuidSchema,
+  enabled: z.boolean(),
+  graceBufferMinutes: z.number().int().nonnegative(),
+  calculationMode: latePenaltyCalculationModeSchema,
+  /** NUMERIC(10,4) decimal string; never a float (AGENTS.md §3.4). */
+  ratePerDay: z.string().regex(/^\d+\.\d{4}$/),
+  maxCap: z.string().regex(/^\d+\.\d{4}$/),
+});
+export type LatePenaltyPolicyDtoInput = z.infer<
+  typeof latePenaltyPolicyDtoSchema
+>;

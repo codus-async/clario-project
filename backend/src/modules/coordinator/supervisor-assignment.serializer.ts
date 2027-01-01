@@ -1,4 +1,5 @@
 import type {
+  ProjectLifecycleStatus,
   ProjectType,
   SupervisorEligibilityStatus,
   TopicProposalStatus,
@@ -46,4 +47,25 @@ export interface SupervisorAssignmentWire {
 export interface AssignSupervisorResultWire {
   assignments: SupervisorAssignmentWire[];
   assigned_count: number;
+}
+
+/**
+ * One completed F-27 reassignment (FR-084/FR-085): snake_case mirror of
+ * the shared DTO. IDs, statuses and supervisor names only — never the
+ * reassignment reason or topic content.
+ */
+export interface SupervisorReassignmentWire {
+  project_id: string;
+  project_type: ProjectType;
+  lifecycle_status: ProjectLifecycleStatus;
+  previous_supervisor_record_id: string;
+  previous_supervisor_user_id: string;
+  previous_supervisor_full_name: string;
+  supervisor_record_id: string;
+  supervisor_user_id: string;
+  supervisor_full_name: string;
+  topic_proposal_id: string | null;
+  topic_status: TopicProposalStatus | null;
+  reassigned_at: string;
+  active_assigned_projects_count: number;
 }

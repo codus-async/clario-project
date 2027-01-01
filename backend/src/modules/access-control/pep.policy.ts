@@ -239,6 +239,68 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       classification: "confidential",
       basis: "document versions (SEC-14)",
     },
+    // Slice 5 workspace surfaces (F-28–F-44, F-76–F-78; Step 0 pins
+    // every prefix ahead of its endpoints). Workspace, uploads and
+    // extensions carry academic content/metadata; the coordinator
+    // milestone/progress/extension/penalty surfaces are academic-record
+    // adjacent (decision 6: coordinator metadata-only, IA/PA denied
+    // throughout). The coordinator prefix rule above already covers
+    // `/coordinator/*`; the explicit entries pin intent per surface.
+    {
+      prefix: "/api/v1/projects/{id}/workspace",
+      classification: "confidential",
+      basis: "project workspace incl. approved topic (F-28, SEC-11)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/uploads",
+      classification: "confidential",
+      basis: "document uploads (F-76, SEC-14)",
+    },
+    {
+      prefix: "/api/v1/projects/{id}/extensions",
+      classification: "confidential",
+      basis: "deadline extensions + evidence (F-42, SEC-14)",
+    },
+    {
+      prefix: "/api/v1/groups/{id}/shared-documents",
+      classification: "confidential",
+      basis: "shared group documents (F-37, SEC-11)",
+    },
+    {
+      prefix: "/api/v1/documents/{id}/download",
+      classification: "confidential",
+      basis: "authorised document download (F-77, FR-022/FR-056)",
+    },
+    {
+      prefix: "/api/v1/supervisor/dashboard",
+      classification: "confidential",
+      basis: "supervisor dashboard (F-28, SEC-12)",
+    },
+    {
+      prefix: "/api/v1/coordinator/milestones",
+      classification: "confidential",
+      basis: "milestone configuration (F-29, decision 6)",
+    },
+    {
+      prefix: "/api/v1/coordinator/progress-monitoring",
+      classification: "confidential",
+      basis: "coordinator progress monitoring metadata (F-31, BR-26)",
+    },
+    {
+      prefix: "/api/v1/coordinator/extensions",
+      classification: "confidential",
+      basis: "coordinator extension decisions (F-42, decision 6)",
+    },
+    {
+      prefix: "/api/v1/coordinator/late-penalty-policy",
+      classification: "confidential",
+      basis: "late-penalty policy (F-44, decision 6)",
+    },
+    {
+      prefix: "/api/v1/coordinator/late-penalties",
+      classification: "confidential",
+      basis: "late-penalty overrides (F-44, decision 6)",
+    },
 
     // Confidential academic records outside the project tree.
     {
@@ -272,6 +334,13 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       prefix: "/api/v1/projects",
       classification: "non_confidential",
       basis: "project list and metadata only (FR-230)",
+      // Depth-capped (Step 6 sweep): only `/projects` and
+      // `/projects/{id}` are metadata; any deeper segment is a record
+      // route and must match a confidential rule above or fall through
+      // to unclassified (admin contexts denied). No metadata handler
+      // is mounted in Slice 4 (decision 14) — when one lands, its
+      // serializer must carry no academic content.
+      maxSegments: 4,
     },
   ],
   billingPathSegments: [
@@ -334,10 +403,20 @@ export function isCoordinatorPath(path: string, options: PepOptions): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-/** Platform Admin surfaces (`/api/v1/platform/...`) are never academic records. */
+/**
+ * Platform Admin surfaces (`/api/v1/platform/...`) are never academic
+ * records. Only the segment immediately after `/api/v1` counts
+ * (Slice 4 Step 6 F-18 sweep): a `platform` segment deeper in the
+ * path — e.g. `/api/v1/coordinator/platform/...` or
+ * `/api/v1/projects/{id}/platform` — must not reclassify a
+ * confidential academic route as a platform surface.
+ */
 export function isPlatformAdminPath(path: string, options: PepOptions): boolean {
-  return segmentsOf(path).some(
-    (segment) => segment.toLowerCase() === options.platformPathSegment,
+  const segments = segmentsOf(path);
+  const platformSegmentIndex = segmentsOf(options.enforcePathPrefix).length;
+  return (
+    (segments[platformSegmentIndex] ?? "").toLowerCase() ===
+    options.platformPathSegment
   );
 }
 
@@ -359,6 +438,12 @@ export function classifyRouteConfidentiality(
   }
   const pathSegments = segmentsOf(path);
   for (const rule of options.routeClassificationRules) {
+    if (
+      rule.maxSegments !== undefined &&
+      pathSegments.length > rule.maxSegments
+    ) {
+      continue;
+    }
     if (matchesPrefix(pathSegments, rule.prefix)) {
       return rule.classification;
     }

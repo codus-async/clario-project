@@ -1036,8 +1036,6 @@ export class InstitutionService {
                 "This programme has active coordinator appointments; revoke them before archiving (FR-033).",
               );
             }
-            // Projects land in Slice 4 (F-19); the guard is written against
-            // the table now and simply cannot fire until rows exist.
             const activeSessionProjects = await tx.projects.count({
               where: {
                 institution_id: institutionId,
@@ -1051,6 +1049,27 @@ export class InstitutionService {
               throw validationError(
                 "status",
                 "This programme has student project records in an active academic session and cannot be archived (FR-033, AC-F11-02).",
+              );
+            }
+            // Slice 4 Step 6 (F-18 hardening): a registered-but-
+            // unallocated cohort in an ACTIVE session blocks archiving
+            // even when no project exists yet and every coordinator
+            // appointment has been revoked. UPCOMING-session
+            // registrations do not block (plan Step 6 says ACTIVE).
+            const activeSessionRegistrations =
+              await tx.student_project_registrations.count({
+                where: {
+                  institution_id: institutionId,
+                  programme_id: programmeId,
+                  academic_sessions: {
+                    status: AcademicSessionStatus.ACTIVE,
+                  },
+                },
+              });
+            if (activeSessionRegistrations > 0) {
+              throw validationError(
+                "status",
+                "This programme has cohort registrations in an active academic session and cannot be archived (FR-033, AC-F11-02).",
               );
             }
           }

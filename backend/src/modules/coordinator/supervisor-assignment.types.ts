@@ -3,10 +3,12 @@ import type { CoordinatorActor } from "./coordinator.types.js";
 import type {
   AssignSupervisorBody,
   ListCoordinatorSupervisorsQuery,
+  ReassignSupervisorBody,
 } from "./schemas/supervisor-assignment.schemas.js";
 import type {
   AssignSupervisorResultWire,
   CoordinatorSupervisorSelectorListWire,
+  SupervisorReassignmentWire,
 } from "./supervisor-assignment.serializer.js";
 
 /**
@@ -32,3 +34,10 @@ export interface AssignSupervisorCommand extends CoordinatorCommand {
   body: AssignSupervisorBody;
 }
 export type AssignSupervisorResult = AssignSupervisorResultWire;
+
+/** F-27 reassignment command: project from the path, scope from session. */
+export interface ReassignSupervisorCommand extends CoordinatorCommand {
+  projectId: string;
+  body: ReassignSupervisorBody;
+}
+export type ReassignSupervisorResult = SupervisorReassignmentWire;

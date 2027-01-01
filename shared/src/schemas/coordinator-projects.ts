@@ -573,3 +573,33 @@ export const reassignSupervisorRequestDtoSchema = z.object({
 export type ReassignSupervisorRequestDtoInput = z.infer<
   typeof reassignSupervisorRequestDtoSchema
 >;
+
+/**
+ * One completed F-27 reassignment (FR-084/FR-085, Slice 4 Step 6).
+ * IDs/statuses/names only — the reason and all topic content stay out
+ * of the response (the reason is retained on the former history row
+ * and in the audit justification). `topicStatus` is the current
+ * proposal's status, preserved unchanged by the handover (BR-10);
+ * null when no proposal exists (not reachable via F-24, which gates
+ * on a submitted proposal, but history rows seeded otherwise must
+ * still serialise honestly).
+ */
+export const supervisorReassignmentDtoSchema = z.object({
+  projectId: uuidSchema,
+  projectType: projectTypeSchema,
+  lifecycleStatus: projectLifecycleStatusSchema,
+  previousSupervisorRecordId: uuidSchema,
+  previousSupervisorUserId: uuidSchema,
+  previousSupervisorFullName: z.string(),
+  supervisorRecordId: uuidSchema,
+  supervisorUserId: uuidSchema,
+  supervisorFullName: z.string(),
+  topicProposalId: uuidSchema.nullable(),
+  topicStatus: topicProposalStatusSchema.nullable(),
+  reassignedAtUtc: isoDateTimeUtcSchema,
+  /** New supervisor's institution-wide ACTIVE count after the handover. */
+  activeAssignedProjectsCount: z.number().int().nonnegative(),
+});
+export type SupervisorReassignmentDtoInput = z.infer<
+  typeof supervisorReassignmentDtoSchema
+>;

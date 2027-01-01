@@ -71,3 +71,22 @@ export const assignSupervisorBodySchema = z
     }
   });
 export type AssignSupervisorBody = z.infer<typeof assignSupervisorBodySchema>;
+
+/**
+ * `POST /coordinator/projects/{project_id}/reassign-supervisor`
+ * (FR-084/FR-085, Slice 4 Step 6): the new supervisor record plus a
+ * mandatory reason of 10–500 chars (approved decision 12; bounds mirror
+ * the Step 3 membership justification). Strict object — scope fields
+ * (`institution_id`, `programme_id`, `academic_session_id`,
+ * `project_id`) are rejected; the project comes from the path and the
+ * scope from the appointment (BR-03). Eligibility, same-supervisor,
+ * examiner-conflict (FR-162) and results-published gates stay in the
+ * service under the lifecycle lock.
+ */
+export const reassignSupervisorBodySchema = z.strictObject({
+  supervisor_record_id: z.uuid(),
+  reason: z.string().trim().min(10).max(500),
+});
+export type ReassignSupervisorBody = z.infer<
+  typeof reassignSupervisorBodySchema
+>;

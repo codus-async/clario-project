@@ -7,3 +7,4 @@ export * from "./institution-users.js";
 export * from "./pagination.js";
 export * from "./problem-details.js";
 export * from "./scalars.js";
+export * from "./workspace-documents.js";

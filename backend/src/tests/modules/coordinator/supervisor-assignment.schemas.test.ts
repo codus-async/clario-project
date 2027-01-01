@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   assignSupervisorBodySchema,
   listCoordinatorSupervisorsQuerySchema,
+  reassignSupervisorBodySchema,
 } from "../../../modules/coordinator/schemas/supervisor-assignment.schemas.js";
 
 const PROJECT_A = "0192f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e01";
@@ -69,5 +70,58 @@ describe("supervisor assignment boundary schemas (F-24)", () => {
         eligibility_status: "UNAVAILABLE_ON_LEAVE",
       }),
     ).toThrow();
+  });
+
+  it("reassignment body: reason 10-500 mandatory, scope smuggling rejected (FR-084)", () => {
+    expect(
+      reassignSupervisorBodySchema.parse({
+        supervisor_record_id: RECORD,
+        reason: "Supervisor A on sabbatical leave",
+      }),
+    ).toEqual({
+      supervisor_record_id: RECORD,
+      reason: "Supervisor A on sabbatical leave",
+    });
+    // Trimmed length bounds: 9 and 501 chars fail, 10 and 500 pass.
+    for (const reason of ["x".repeat(9), "x".repeat(501), "  short  ", ""]) {
+      expect(() =>
+        reassignSupervisorBodySchema.parse({
+          supervisor_record_id: RECORD,
+          reason,
+        }),
+      ).toThrow();
+    }
+    for (const reason of ["x".repeat(10), "x".repeat(500)]) {
+      expect(
+        reassignSupervisorBodySchema.parse({
+          supervisor_record_id: RECORD,
+          reason,
+        }).reason,
+      ).toBe(reason);
+    }
+    // Missing reason / record, and every scope-smuggling field.
+    expect(() =>
+      reassignSupervisorBodySchema.parse({ supervisor_record_id: RECORD }),
+    ).toThrow();
+    expect(() =>
+      reassignSupervisorBodySchema.parse({
+        reason: "Supervisor A on sabbatical leave",
+      }),
+    ).toThrow();
+    for (const extra of [
+      { institution_id: PROJECT_A },
+      { programme_id: PROJECT_A },
+      { academic_session_id: PROJECT_A },
+      { project_id: PROJECT_A },
+      { new_supervisor_record_id: RECORD },
+    ]) {
+      expect(() =>
+        reassignSupervisorBodySchema.parse({
+          supervisor_record_id: RECORD,
+          reason: "Supervisor A on sabbatical leave",
+          ...extra,
+        }),
+      ).toThrow();
+    }
   });
 });

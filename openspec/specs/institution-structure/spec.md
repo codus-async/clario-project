@@ -113,7 +113,10 @@ _Source: `docs/clario_mvp_feature_specification1.md` §F-11 · FR-032 · code: `
 
 ### Requirement: [FR-033] Programme archive guard
 The system SHALL block archiving a Programme with active Coordinator
-appointments or project records in an ACTIVE Academic Session.
+appointments, project records in an ACTIVE Academic Session, or
+cohort registrations in an ACTIVE Academic Session even when
+unallocated and appointments are revoked (Slice 4 Step 6);
+registrations in UPCOMING sessions SHALL NOT block archiving.
 
 #### Scenario: Archive blocked (AC-F11-02)
 - **WHEN** an Institutional Admin archives a Programme with registered

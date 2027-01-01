@@ -18,6 +18,16 @@ import {
   TOPIC_ALTERNATIVE_RESPONSE_NOTIFICATION_EVENT,
   TOPIC_PROPOSAL_DECISION_NOTIFICATION_EVENT,
   TOPIC_PROPOSAL_SUBMITTED_NOTIFICATION_EVENT,
+  MILESTONE_DEADLINE_NOTIFICATION_EVENT,
+  SUBMISSION_RECEIVED_NOTIFICATION_EVENT,
+  SUBMISSION_REVIEW_DECISION_NOTIFICATION_EVENT,
+  DISCUSSION_ENTRY_NOTIFICATION_EVENT,
+  EXTENSION_REQUESTED_NOTIFICATION_EVENT,
+  EXTENSION_RECOMMENDATION_NOTIFICATION_EVENT,
+  EXTENSION_DECISION_NOTIFICATION_EVENT,
+  DEADLINE_REMINDER_NOTIFICATION_EVENT,
+  OVERDUE_ALERT_NOTIFICATION_EVENT,
+  LATE_PENALTY_OVERRIDE_NOTIFICATION_EVENT,
 } from "./outbox-events.js";
 
 /**
@@ -208,6 +218,74 @@ const supervisorReassignmentNotificationPayloadSchema = z.object({
   supervisor_full_name: z.string().min(1),
 });
 
+
+/**
+ * Slice 5 notification payloads (Modules E–H, Step 0 registration).
+ * Same rule as Slice 4: summary + deep link only — no document,
+ * feedback or discussion content ever enters an email (FR-248).
+ */
+const slice5ProjectBase = {
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+  milestone_title: z.string().min(1).max(150),
+};
+
+const milestoneDeadlineNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  deadline_utc: z.iso.datetime(),
+  institution_timezone: z.string().min(1),
+});
+
+const submissionReceivedNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  version_number: z.number().int().positive(),
+  is_late: z.boolean(),
+});
+
+const submissionReviewDecisionNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  version_number: z.number().int().positive(),
+  decision: z.enum(["APPROVED", "REVISIONS_REQUESTED", "REJECTED"]),
+});
+
+const discussionEntryNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  entry_type: z.enum(["FORMAL_REVIEW_FEEDBACK", "DISCUSSION_COMMENT"]),
+});
+
+const extensionRequestedNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  requested_new_deadline_utc: z.iso.datetime(),
+});
+
+const extensionRecommendationNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  recommendation: z.enum(["RECOMMENDED", "DECLINED"]),
+});
+
+const extensionDecisionNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  decision: z.enum(["APPROVED", "REJECTED"]),
+  effective_deadline_utc: z.iso.datetime(),
+});
+
+const deadlineReminderNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  deadline_utc: z.iso.datetime(),
+  institution_timezone: z.string().min(1),
+  threshold_hours: z.number().int().positive(),
+});
+
+const overdueAlertNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+  deadline_utc: z.iso.datetime(),
+  institution_timezone: z.string().min(1),
+});
+
+const latePenaltyOverrideNotificationPayloadSchema = z.object({
+  ...slice5ProjectBase,
+});
+
 export interface EmailTemplateRendererOptions {
   cipher: PayloadCipher;
   /** Public base URL of the web client, for deep links (no trailing slash). */
@@ -255,6 +333,26 @@ export class EmailTemplateRenderer {
         return this.renderSupervisorAssignmentNotification(event);
       case SUPERVISOR_REASSIGNMENT_NOTIFICATION_EVENT:
         return this.renderSupervisorReassignmentNotification(event);
+      case MILESTONE_DEADLINE_NOTIFICATION_EVENT:
+        return this.renderMilestoneDeadlineNotification(event);
+      case SUBMISSION_RECEIVED_NOTIFICATION_EVENT:
+        return this.renderSubmissionReceivedNotification(event);
+      case SUBMISSION_REVIEW_DECISION_NOTIFICATION_EVENT:
+        return this.renderSubmissionReviewDecisionNotification(event);
+      case DISCUSSION_ENTRY_NOTIFICATION_EVENT:
+        return this.renderDiscussionEntryNotification(event);
+      case EXTENSION_REQUESTED_NOTIFICATION_EVENT:
+        return this.renderExtensionRequestedNotification(event);
+      case EXTENSION_RECOMMENDATION_NOTIFICATION_EVENT:
+        return this.renderExtensionRecommendationNotification(event);
+      case EXTENSION_DECISION_NOTIFICATION_EVENT:
+        return this.renderExtensionDecisionNotification(event);
+      case DEADLINE_REMINDER_NOTIFICATION_EVENT:
+        return this.renderDeadlineReminderNotification(event);
+      case OVERDUE_ALERT_NOTIFICATION_EVENT:
+        return this.renderOverdueAlertNotification(event);
+      case LATE_PENALTY_OVERRIDE_NOTIFICATION_EVENT:
+        return this.renderLatePenaltyOverrideNotification(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -760,6 +858,209 @@ export class EmailTemplateRenderer {
       payload,
       `[Clario] Supervisor reassignment — ${payload.programme_code} (${payload.academic_session_label})`,
       lines,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Slice 5 notifications (Modules E–H). Summary + deep link only
+  // (FR-248): no document/feedback/discussion content in any body.
+  // -------------------------------------------------------------------------
+
+  private formatDeadline(utc: string, timezone: string): string {
+    return `${new Intl.DateTimeFormat("en-GB", {
+      dateStyle: "full",
+      timeStyle: "short",
+      timeZone: timezone,
+    }).format(new Date(utc))} (${timezone})`;
+  }
+
+  private renderMilestoneDeadlineNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      milestoneDeadlineNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Milestone deadline — ${payload.milestone_title}`,
+      [
+        `The deadline for "${payload.milestone_title}" is ${this.formatDeadline(payload.deadline_utc, payload.institution_timezone)}.`,
+        "Sign in to Clario to view the milestone requirements.",
+      ],
+    );
+  }
+
+  private renderSubmissionReceivedNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      submissionReceivedNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Submission received — ${payload.milestone_title}`,
+      [
+        `Version ${String(payload.version_number)} of "${payload.milestone_title}" has been submitted${payload.is_late ? " (recorded late)" : ""} and awaits your review.`,
+        "Sign in to Clario to review it; document content is not included in email.",
+      ],
+    );
+  }
+
+  private renderSubmissionReviewDecisionNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      submissionReviewDecisionNotificationPayloadSchema,
+      event,
+    );
+    const outcome =
+      payload.decision === "APPROVED"
+        ? "approved"
+        : payload.decision === "REVISIONS_REQUESTED"
+          ? "reviewed — revisions have been requested"
+          : "rejected — please review the feedback";
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Submission review — ${payload.milestone_title}`,
+      [
+        `Version ${String(payload.version_number)} of "${payload.milestone_title}" has been ${outcome}.`,
+        "Sign in to Clario for the full feedback; it is not included in email.",
+      ],
+    );
+  }
+
+  private renderDiscussionEntryNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      discussionEntryNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] New ${payload.entry_type === "FORMAL_REVIEW_FEEDBACK" ? "feedback" : "comment"} — ${payload.milestone_title}`,
+      [
+        `A new ${payload.entry_type === "FORMAL_REVIEW_FEEDBACK" ? "formal feedback entry" : "discussion comment"} was posted on "${payload.milestone_title}".`,
+        "Sign in to Clario to read it; content is not included in email.",
+      ],
+    );
+  }
+
+  private renderExtensionRequestedNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      extensionRequestedNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Extension requested — ${payload.milestone_title}`,
+      [
+        `A deadline extension for "${payload.milestone_title}" has been requested, to ${new Date(payload.requested_new_deadline_utc).toUTCString()}.`,
+        "Sign in to Clario to recommend or decline it.",
+      ],
+    );
+  }
+
+  private renderExtensionRecommendationNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      extensionRecommendationNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Extension ${payload.recommendation === "RECOMMENDED" ? "recommended" : "declined"} — ${payload.milestone_title}`,
+      [
+        payload.recommendation === "RECOMMENDED"
+          ? `The supervisor has recommended the extension for "${payload.milestone_title}"; it now awaits the coordinator's decision.`
+          : `The supervisor has declined to recommend the extension for "${payload.milestone_title}".`,
+        "Sign in to Clario for details.",
+      ],
+    );
+  }
+
+  private renderExtensionDecisionNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      extensionDecisionNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Extension ${payload.decision === "APPROVED" ? "approved" : "rejected"} — ${payload.milestone_title}`,
+      [
+        payload.decision === "APPROVED"
+          ? `The extension for "${payload.milestone_title}" was approved. The effective deadline is now ${new Date(payload.effective_deadline_utc).toUTCString()}.`
+          : `The extension for "${payload.milestone_title}" was rejected. The effective deadline remains ${new Date(payload.effective_deadline_utc).toUTCString()}.`,
+        "Sign in to Clario for details.",
+      ],
+    );
+  }
+
+  private renderDeadlineReminderNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      deadlineReminderNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Deadline reminder — ${payload.milestone_title}`,
+      [
+        `"${payload.milestone_title}" is due ${this.formatDeadline(payload.deadline_utc, payload.institution_timezone)}.`,
+        "Sign in to Clario to submit before the deadline.",
+      ],
+    );
+  }
+
+  private renderOverdueAlertNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      overdueAlertNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Overdue — ${payload.milestone_title}`,
+      [
+        `"${payload.milestone_title}" passed its deadline of ${this.formatDeadline(payload.deadline_utc, payload.institution_timezone)} without a formal submission.`,
+        "Sign in to Clario to follow up.",
+      ],
+    );
+  }
+
+  private renderLatePenaltyOverrideNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      latePenaltyOverrideNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Late penalty updated — ${payload.milestone_title}`,
+      [
+        `The late penalty for "${payload.milestone_title}" has been reviewed and updated by the coordinator.`,
+        "Sign in to Clario to see the effective penalty.",
+      ],
     );
   }
 }
