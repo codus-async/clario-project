@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import { describe, expect, it, vi } from "vitest";
 
 import { createInstitutionController } from "../../../modules/institution/institution.controller.js";
+import type { InstitutionAssignmentService } from "../../../modules/institution/institution-assignment.service.js";
 import type { InstitutionService } from "../../../modules/institution/institution.service.js";
 import type { InstitutionUserService } from "../../../modules/institution/institution-user.service.js";
 
@@ -13,6 +14,7 @@ function controllerWith(
   listUsers: ReturnType<typeof vi.fn>,
   bulkImportUsers: ReturnType<typeof vi.fn> = vi.fn(),
   updateUserRoles: ReturnType<typeof vi.fn> = vi.fn(),
+  assignment: Record<string, ReturnType<typeof vi.fn>> = {},
 ) {
   return createInstitutionController({
     institutionService: {} as InstitutionService,
@@ -21,6 +23,8 @@ function controllerWith(
       bulkImportUsers,
       updateUserRoles,
     } as unknown as InstitutionUserService,
+    institutionAssignmentService:
+      assignment as unknown as InstitutionAssignmentService,
   });
 }
 
@@ -258,6 +262,107 @@ describe("institution controller replace roles (F-14)", () => {
         body: {
           roles: [RoleCode.PROJECT_SUPERVISOR, RoleCode.PROJECT_EXAMINER],
         },
+      }),
+    );
+  });
+});
+
+describe("institution controller assignments (F-15/F-16)", () => {
+  function assignmentRequest(
+    activeRole: RoleCode,
+    extra: Record<string, unknown> = {},
+  ): Request {
+    const req = fakeRequest(activeRole) as unknown as Record<string, unknown>;
+    Object.assign(req, extra);
+    return req as unknown as Request;
+  }
+
+  it("denies a non-IA active role before the assignment service runs", async () => {
+    const createCoordinatorAppointment = vi.fn(async () => ({}));
+    const controller = controllerWith(vi.fn(), vi.fn(), vi.fn(), {
+      createCoordinatorAppointment,
+    });
+    await expect(
+      controller.createCoordinatorAppointment(
+        assignmentRequest(RoleCode.PROJECT_COORDINATOR, {
+          validatedBody: { user_id: USER_ID },
+        }),
+        fakeResponse(),
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({ code: "OUT_OF_ASSIGNMENT_SCOPE" });
+    expect(createCoordinatorAppointment).not.toHaveBeenCalled();
+  });
+
+  it("creates an appointment (201) and revokes it (200) for an IA", async () => {
+    const createCoordinatorAppointment = vi.fn(async () => ({ id: USER_ID }));
+    const revokeCoordinatorAppointment = vi.fn(async () => ({ id: USER_ID }));
+    const controller = controllerWith(vi.fn(), vi.fn(), vi.fn(), {
+      createCoordinatorAppointment,
+      revokeCoordinatorAppointment,
+    });
+    const created = fakeResponse();
+    await controller.createCoordinatorAppointment(
+      assignmentRequest(RoleCode.INSTITUTIONAL_ADMIN, {
+        validatedBody: { user_id: USER_ID },
+      }),
+      created,
+      vi.fn(),
+    );
+    expect(created.statusCode).toBe(201);
+    expect(createCoordinatorAppointment).toHaveBeenCalledWith(
+      expect.objectContaining({ institutionId: INSTITUTION_ID }),
+    );
+
+    const revoked = fakeResponse();
+    await controller.revokeCoordinatorAppointment(
+      assignmentRequest(RoleCode.INSTITUTIONAL_ADMIN, {
+        validatedParams: { appointment_id: USER_ID },
+        validatedBody: {},
+      }),
+      revoked,
+      vi.fn(),
+    );
+    expect(revoked.statusCode).toBe(200);
+    expect(revokeCoordinatorAppointment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        institutionId: INSTITUTION_ID,
+        appointmentId: USER_ID,
+      }),
+    );
+  });
+
+  it("creates (201) and updates (200) a supervisor record for an IA", async () => {
+    const createSupervisor = vi.fn(async () => ({ id: USER_ID }));
+    const updateSupervisor = vi.fn(async () => ({ id: USER_ID }));
+    const controller = controllerWith(vi.fn(), vi.fn(), vi.fn(), {
+      createSupervisor,
+      updateSupervisor,
+    });
+    const created = fakeResponse();
+    await controller.createSupervisor(
+      assignmentRequest(RoleCode.INSTITUTIONAL_ADMIN, {
+        validatedBody: { user_id: USER_ID },
+      }),
+      created,
+      vi.fn(),
+    );
+    expect(created.statusCode).toBe(201);
+
+    const updated = fakeResponse();
+    await controller.updateSupervisor(
+      assignmentRequest(RoleCode.INSTITUTIONAL_ADMIN, {
+        validatedParams: { supervisor_record_id: USER_ID },
+        validatedBody: { eligibility_status: "INACTIVE" },
+      }),
+      updated,
+      vi.fn(),
+    );
+    expect(updated.statusCode).toBe(200);
+    expect(updateSupervisor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        institutionId: INSTITUTION_ID,
+        supervisorRecordId: USER_ID,
       }),
     );
   });

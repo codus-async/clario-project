@@ -9,6 +9,7 @@ import {
   getValidatedQuery,
 } from "../../middleware/request-validation.js";
 import { readBulkImportCsvText } from "./institution-user-import.upload.js";
+import type { InstitutionAssignmentService } from "./institution-assignment.service.js";
 import type { InstitutionService } from "./institution.service.js";
 import type { InstitutionUserService } from "./institution-user.service.js";
 import type { InstitutionActor } from "./institution.types.js";
@@ -40,9 +41,19 @@ import type {
   ReplaceInstitutionUserRolesBody,
   UpdateInstitutionUserBody,
 } from "./schemas/institution-users.schemas.js";
+import type {
+  CoordinatorAppointmentIdParams,
+  CreateCoordinatorAppointmentBody,
+  CreateSupervisorBody,
+  ListCoordinatorAppointmentsQuery,
+  ListSupervisorsQuery,
+  RevokeCoordinatorAppointmentBody,
+  SupervisorIdParams,
+  UpdateSupervisorBody,
+} from "./schemas/institution-assignments.schemas.js";
 
 /**
- * F-09–F-14 institution controller (REST §4.1 Module B). The PEP
+ * F-09–F-16 institution controller (REST §4.1 Module B). The PEP
  * has already enforced session + verified MFA + tenant + subscription gates;
  * this layer additionally requires the INSTITUTIONAL_ADMIN active role and
  * always addresses the session's own tenant (BR-01) — no path or body field
@@ -82,6 +93,12 @@ export interface InstitutionController {
   updateUserRoles: RequestHandler;
   deactivateUser: RequestHandler;
   recoveryAssist: RequestHandler;
+  listCoordinatorAppointments: RequestHandler;
+  createCoordinatorAppointment: RequestHandler;
+  revokeCoordinatorAppointment: RequestHandler;
+  listSupervisors: RequestHandler;
+  createSupervisor: RequestHandler;
+  updateSupervisor: RequestHandler;
 }
 
 interface IaScope {
@@ -105,7 +122,7 @@ function requireInstitutionalAdmin(req: Request): IaScope {
   ) {
     throw new AppError(
       ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
-      "Institution routes require an active INSTITUTIONAL_ADMIN role (F-09–F-14).",
+      "Institution routes require an active INSTITUTIONAL_ADMIN role (F-09–F-16).",
     );
   }
   return {
@@ -122,9 +139,11 @@ function requireInstitutionalAdmin(req: Request): IaScope {
 export function createInstitutionController(deps: {
   institutionService: InstitutionService;
   institutionUserService: InstitutionUserService;
+  institutionAssignmentService: InstitutionAssignmentService;
 }): InstitutionController {
   const service = deps.institutionService;
   const userService = deps.institutionUserService;
+  const assignmentService = deps.institutionAssignmentService;
 
   const getProfile: RequestHandler = async (req, res) => {
     const scope = requireInstitutionalAdmin(req);
@@ -316,6 +335,80 @@ export function createInstitutionController(deps: {
       );
   };
 
+  const listCoordinatorAppointments: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const query = getValidatedQuery<ListCoordinatorAppointmentsQuery>(req);
+    res
+      .status(200)
+      .json(
+        await assignmentService.listCoordinatorAppointments({
+          ...scope,
+          query,
+        }),
+      );
+  };
+
+  const createCoordinatorAppointment: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const body = getValidatedBody<CreateCoordinatorAppointmentBody>(req);
+    res
+      .status(201)
+      .json(
+        await assignmentService.createCoordinatorAppointment({
+          ...scope,
+          body,
+        }),
+      );
+  };
+
+  const revokeCoordinatorAppointment: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const { appointment_id } =
+      getValidatedParams<CoordinatorAppointmentIdParams>(req);
+    const body = getValidatedBody<RevokeCoordinatorAppointmentBody>(req);
+    res
+      .status(200)
+      .json(
+        await assignmentService.revokeCoordinatorAppointment({
+          ...scope,
+          appointmentId: appointment_id,
+          body,
+        }),
+      );
+  };
+
+  const listSupervisors: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const query = getValidatedQuery<ListSupervisorsQuery>(req);
+    res
+      .status(200)
+      .json(await assignmentService.listSupervisors({ ...scope, query }));
+  };
+
+  const createSupervisor: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const body = getValidatedBody<CreateSupervisorBody>(req);
+    res
+      .status(201)
+      .json(await assignmentService.createSupervisor({ ...scope, body }));
+  };
+
+  const updateSupervisor: RequestHandler = async (req, res) => {
+    const scope = requireInstitutionalAdmin(req);
+    const { supervisor_record_id } =
+      getValidatedParams<SupervisorIdParams>(req);
+    const body = getValidatedBody<UpdateSupervisorBody>(req);
+    res
+      .status(200)
+      .json(
+        await assignmentService.updateSupervisor({
+          ...scope,
+          supervisorRecordId: supervisor_record_id,
+          body,
+        }),
+      );
+  };
+
   return {
     getProfile,
     updateTimezone,
@@ -338,5 +431,11 @@ export function createInstitutionController(deps: {
     updateUserRoles,
     deactivateUser,
     recoveryAssist,
+    listCoordinatorAppointments,
+    createCoordinatorAppointment,
+    revokeCoordinatorAppointment,
+    listSupervisors,
+    createSupervisor,
+    updateSupervisor,
   };
 }

@@ -36,9 +36,19 @@ import {
   replaceInstitutionUserRolesBodySchema,
   updateInstitutionUserBodySchema,
 } from "./schemas/institution-users.schemas.js";
+import {
+  coordinatorAppointmentIdParamsSchema,
+  createCoordinatorAppointmentBodySchema,
+  createSupervisorBodySchema,
+  listCoordinatorAppointmentsQuerySchema,
+  listSupervisorsQuerySchema,
+  revokeCoordinatorAppointmentBodySchema,
+  supervisorIdParamsSchema,
+  updateSupervisorBodySchema,
+} from "./schemas/institution-assignments.schemas.js";
 
 /**
- * F-09–F-14 institution routes (REST §4.1 Module B), mounted at
+ * F-09–F-16 institution routes (REST §4.1 Module B), mounted at
  * `/api/v1/institution` after the F-66 PEP (session, verified MFA, tenant,
  * subscription and confidentiality gates; each prefix is explicitly
  * classified non-confidential). The controller additionally requires the
@@ -165,6 +175,40 @@ export function createInstitutionRouter(
     createParamsValidator(institutionUserIdParamsSchema),
     createBodyValidator(recoveryAssistBodySchema),
     controller.recoveryAssist,
+  );
+
+  router.get(
+    "/coordinator-appointments",
+    createQueryValidator(listCoordinatorAppointmentsQuerySchema),
+    controller.listCoordinatorAppointments,
+  );
+  router.post(
+    "/coordinator-appointments",
+    createBodyValidator(createCoordinatorAppointmentBodySchema),
+    controller.createCoordinatorAppointment,
+  );
+  router.post(
+    "/coordinator-appointments/:appointment_id/revoke",
+    createParamsValidator(coordinatorAppointmentIdParamsSchema),
+    createBodyValidator(revokeCoordinatorAppointmentBodySchema),
+    controller.revokeCoordinatorAppointment,
+  );
+
+  router.get(
+    "/supervisors",
+    createQueryValidator(listSupervisorsQuerySchema),
+    controller.listSupervisors,
+  );
+  router.post(
+    "/supervisors",
+    createBodyValidator(createSupervisorBodySchema),
+    controller.createSupervisor,
+  );
+  router.patch(
+    "/supervisors/:supervisor_record_id",
+    createParamsValidator(supervisorIdParamsSchema),
+    createBodyValidator(updateSupervisorBodySchema),
+    controller.updateSupervisor,
   );
 
   return router;

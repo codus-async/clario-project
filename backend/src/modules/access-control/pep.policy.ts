@@ -121,6 +121,16 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       basis: "institutional user and role administration (F-13/F-14, FR-038–FR-048)",
     },
     {
+      prefix: "/api/v1/institution/coordinator-appointments",
+      classification: "non_confidential",
+      basis: "coordinator appointment administration (F-15, FR-049–FR-052)",
+    },
+    {
+      prefix: "/api/v1/institution/supervisors",
+      classification: "non_confidential",
+      basis: "supervisor record administration (F-16, FR-053–FR-055)",
+    },
+    {
       prefix: "/api/v1/billing",
       classification: "non_confidential",
       basis: "IA billing/export routes stay reachable (FR-244)",

@@ -9,8 +9,12 @@ point and the session active-role switch since Slice 1. The normative
 requirements, acceptance criteria and business rules live in `/docs`; this
 file records only what shipped and points back by ID.
 
-Coordinator appointments (F-15) and supervisor records (F-16) are not built
-yet; role grants alone confer no scoped access. Remediation items from the
+Coordinator appointments (F-15) and supervisor records (F-16) shipped in
+Slice 3 Step 5 (see `coordinator-appointments` and `supervisors` specs):
+appointment/record creation auto-grants the Coordinator/Supervisor role,
+revoking an appointment retains the role until F-14 removal, and returning
+a supervisor record to non-INACTIVE eligibility re-grants the role if F-14
+removed it while INACTIVE. Role grants alone still confer no scoped access. Remediation items from the
 Slice 1 review are tracked in `docs/audits/slice1-security-audit.md`; this
 index records intended shipped behavior, not audit sign-off.
 

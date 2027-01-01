@@ -40,3 +40,12 @@ export const INSTITUTIONAL_USER_INVITATION_EVENT =
  */
 export const SUBSCRIPTION_STATUS_CHANGED_EVENT =
   "SUBSCRIPTION_STATUS_CHANGED";
+
+/**
+ * Coordinator appointment notification (F-15, FR-051): the appointee is told
+ * which (Programme, Session) they now coordinate and that MFA is mandatory.
+ * Carries no credential. Revocation has no spec'd notification (FR-052), so
+ * no revoke event exists.
+ */
+export const COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT =
+  "COORDINATOR_APPOINTMENT_NOTIFICATION";

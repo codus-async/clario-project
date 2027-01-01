@@ -4,6 +4,7 @@ import type { PayloadCipher } from "../security/payload-cipher.js";
 import type { EmailMessage } from "./email-sender.js";
 import {
   AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+  COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT,
   INSTITUTION_ONBOARDING_INVITATION_EVENT,
   INSTITUTIONAL_USER_INVITATION_EVENT,
   PLATFORM_ADMIN_INVITATION_EVENT,
@@ -16,7 +17,8 @@ import {
  * Only the event types producers actually emit are registered here — today
  * that is the F-64 password-reset request, the F-01 institution onboarding
  * invitation, the F-05 platform-admin invitation, the F-13 institutional
- * user invitation and the F-03/F-04 subscription status notification. An
+ * user invitation, the F-03/F-04 subscription status notification and the
+ * F-15 coordinator appointment notification. An
  * unregistered event type is a
  * hard error: the relay leaves the row unprocessed (and logs it) rather than
  * guessing at a template or silently dropping the notification. The F-72–
@@ -102,6 +104,17 @@ const subscriptionStatusChangedPayloadSchema = z.object({
   grace_period_end_utc: z.iso.datetime().nullable(),
 });
 
+/** F-15 coordinator appointment notification payload (FR-051). */
+const coordinatorAppointmentNotificationPayloadSchema = z.object({
+  institution_id: z.uuid(),
+  institution_name: z.string().min(1),
+  email: z.email(),
+  full_name: z.string().min(1),
+  programme_name: z.string().min(1),
+  programme_code: z.string().min(1),
+  academic_session_label: z.string().min(1),
+});
+
 export interface EmailTemplateRendererOptions {
   cipher: PayloadCipher;
   /** Public base URL of the web client, for deep links (no trailing slash). */
@@ -129,6 +142,8 @@ export class EmailTemplateRenderer {
         return this.renderInstitutionalUserInvitation(event);
       case SUBSCRIPTION_STATUS_CHANGED_EVENT:
         return this.renderSubscriptionStatusChanged(event);
+      case COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT:
+        return this.renderCoordinatorAppointmentNotification(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -357,6 +372,39 @@ export class EmailTemplateRenderer {
       to: payload.email,
       subject: `[Clario] Subscription ${payload.new_status} — ${payload.institution_name}`,
       text: lines.join("\n"),
+      idempotencyKey: event.id,
+      eventType: event.eventType,
+    };
+  }
+
+  private renderCoordinatorAppointmentNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const parsed =
+      coordinatorAppointmentNotificationPayloadSchema.safeParse(event.payload);
+    if (!parsed.success) {
+      throw new OutboxPayloadValidationError(
+        event.eventType,
+        parsed.error.issues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; "),
+      );
+    }
+    const payload = parsed.data;
+    return {
+      to: payload.email,
+      subject: `[Clario] Coordinator appointment — ${payload.programme_code} (${payload.academic_session_label})`,
+      text: [
+        `Hello ${payload.full_name},`,
+        "",
+        `You have been appointed Project Coordinator for ${payload.programme_name} (${payload.programme_code}) in the ${payload.academic_session_label} academic session at ${payload.institution_name}.`,
+        "Your coordinator access is limited to that programme and session.",
+        "Coordinator accounts require multi-factor authentication: if you have",
+        "not enrolled an authenticator yet, you will be asked to do so at",
+        "your next sign-in before the coordinator console unlocks.",
+        "",
+        `Open Clario: ${this.appBaseUrl}/coordinator`,
+      ].join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
     };
