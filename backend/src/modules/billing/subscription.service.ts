@@ -414,8 +414,10 @@ export class SubscriptionService {
           institutionId: null,
           actionCode: AUDIT_ACTIONS.GRACE_PERIOD_SETTINGS_UPDATED,
           targetEntityType: "platform_subscription_settings",
-          // Singleton row (id=1); audit target ids are UUIDs.
-          targetEntityId: "00000000-0000-0000-0000-000000000001",
+          // Singleton row (id=1); audit target ids are UUIDs, and
+          // z.uuid() rejects the nil-variant form, so use the
+          // 4000-8000 sentinel shape used elsewhere in the codebase.
+          targetEntityId: "00000000-0000-4000-8000-000000000001",
           previousState: {
             default_grace_period_days: existing.default_grace_period_days,
           },

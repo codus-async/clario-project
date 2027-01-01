@@ -434,30 +434,64 @@ describe("F-66 PEP against real Redis and PostgreSQL", () => {
   });
 
   it("blocks writes but preserves reads when the subscription is EXPIRED (FR-243/FR-244)", async () => {
-    const { cookie, sessionId } = await login(supervisorEmail);
+    // F-03/F-04: session resolution refreshes subscription state from the
+    // database on every request, so the gate is driven by a real
+    // institutional_subscriptions row — patching the stored session state
+    // no longer simulates expiry (the DB row is the source of truth).
+    const plan = await sql.query<{ id: string }>(
+      `INSERT INTO subscription_plans
+         (plan_code, plan_name, price_kobo, billing_interval, billing_duration_days, max_user_capacity, status)
+       VALUES ('PEP-EXPIRED', 'PEP Expired Plan', 100000000, 'ANNUAL', 365, 5000, 'ACTIVE')
+       RETURNING id`,
+    );
+    const subscription = await sql.query<{ id: string }>(
+      `INSERT INTO institutional_subscriptions
+         (institution_id, plan_id, contracted_price_kobo, contracted_max_users,
+          subscription_status, current_period_start, current_period_end,
+          billing_legal_name, billing_email)
+       VALUES ($1, $2, 100000000, 5000, 'EXPIRED',
+               NOW() - INTERVAL '372 days', NOW() - INTERVAL '7 days',
+               'Institution Alpha', 'billing@alpha.example.edu')
+       RETURNING id`,
+      [institutionAId, firstRow(plan.rows).id],
+    );
+    const subscriptionId = firstRow(subscription.rows).id;
 
-    await patchSessionState(sessionId, (state) => {
-      state.subscriptionStatus = "EXPIRED";
-    });
+    try {
+      const { cookie } = await login(supervisorEmail);
 
-    const write = await request(app)
-      .post("/api/v1/echo")
-      .set("Cookie", cookie);
-    expect(write.status).toBe(402);
-    expect(write.body.error.code).toBe("SUBSCRIPTION_EXPIRED_RESTRICTED");
+      const write = await request(app)
+        .post("/api/v1/echo")
+        .set("Cookie", cookie);
+      expect(write.status).toBe(402);
+      expect(write.body.error.code).toBe("SUBSCRIPTION_EXPIRED_RESTRICTED");
 
-    const read = await request(app).get("/api/v1/echo").set("Cookie", cookie);
-    expect(read.status).toBe(200);
+      const read = await request(app).get("/api/v1/echo").set("Cookie", cookie);
+      expect(read.status).toBe(200);
 
-    await patchSessionState(sessionId, (state) => {
-      state.subscriptionStatus = "GRACE_PERIOD";
-    });
-    const graceWrite = await request(app)
-      .post("/api/v1/echo")
-      .set("Cookie", cookie);
-    expect(graceWrite.status).toBe(200);
+      // Grace period (not yet elapsed) permits writes again, without
+      // re-login: the per-request refresh picks the new state up.
+      await sql.query(
+        `UPDATE institutional_subscriptions
+         SET subscription_status = 'GRACE_PERIOD',
+             grace_period_end = NOW() + INTERVAL '7 days'
+         WHERE id = $1`,
+        [subscriptionId],
+      );
+      const graceWrite = await request(app)
+        .post("/api/v1/echo")
+        .set("Cookie", cookie);
+      expect(graceWrite.status).toBe(200);
 
-    await request(app).post("/api/v1/auth/logout").set("Cookie", cookie);
+      await request(app).post("/api/v1/auth/logout").set("Cookie", cookie);
+    } finally {
+      // Later tests assume institution A has no subscription row
+      // (null = unenforced).
+      await sql.query(
+        `DELETE FROM institutional_subscriptions WHERE id = $1`,
+        [subscriptionId],
+      );
+    }
   });
 
   it("enforces MFA and the BR-03 appointment binding for coordinators", async () => {
