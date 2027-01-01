@@ -41,6 +41,10 @@ import {
   updateProgrammeGuidelinesBodySchema,
 } from "./schemas/milestones.schemas.js";
 import {
+  coordinatorProgressMonitoringQuerySchema,
+  listSupervisorDashboardProjectsQuerySchema,
+} from "./schemas/workspace-progress.schemas.js";
+import {
   bulkImportCohortStudentsQuerySchema,
   cohortStudentIdParamsSchema,
   listCohortStudentsQuerySchema,
@@ -180,6 +184,11 @@ export function createCoordinatorRouter(
     createBodyValidator(reassignSupervisorBodySchema),
     controller.reassignSupervisor,
   );
+  router.get(
+    "/progress-monitoring",
+    createQueryValidator(coordinatorProgressMonitoringQuerySchema),
+    controller.coordinatorProgressMonitoring,
+  );
   router.get("/milestones", controller.listMilestones);
   router.post(
     "/milestones",
@@ -223,6 +232,11 @@ export function createProjectsRouter(
   const router: Router = Router();
 
   router.get(
+    "/:project_id/workspace",
+    createParamsValidator(projectIdParamsSchema),
+    controller.getProjectWorkspace,
+  );
+  router.get(
     "/:project_id/group",
     createParamsValidator(projectIdParamsSchema),
     controller.getProjectGroup,
@@ -252,5 +266,22 @@ export function createProjectsRouter(
     controller.respondTopicAlternative,
   );
 
+  return router;
+}
+
+/**
+ * `GET /api/v1/supervisor/dashboard/projects` (F-28/F-31): mounted at
+ * `/api/v1/supervisor` after the PEP (confidential prefix, IA/PA
+ * denied); the service lists ACTIVE-history assignments only (SEC-12).
+ */
+export function createSupervisorRouter(
+  controller: CoordinatorController,
+): Router {
+  const router: Router = Router();
+  router.get(
+    "/dashboard/projects",
+    createQueryValidator(listSupervisorDashboardProjectsQuerySchema),
+    controller.listSupervisorDashboardProjects,
+  );
   return router;
 }

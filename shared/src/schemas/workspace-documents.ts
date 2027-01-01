@@ -194,3 +194,130 @@ export const latePenaltyPolicyDtoSchema = z.object({
 export type LatePenaltyPolicyDtoInput = z.infer<
   typeof latePenaltyPolicyDtoSchema
 >;
+
+/**
+ * Slice 5 Step 2 workspace/progress read-model contracts
+ * (F-28/F-31/F-36/F-38, FR-086–FR-101, FR-119–FR-128). CamelCase DTOs;
+ * the HTTP wire format stays snake_case, serialised by the backend
+ * coordinator module. Coordinator payloads are metadata-only (approved
+ * decision 6): topic titles, document filenames/notes and feedback text
+ * are null/absent there even though the same workspace payload serves
+ * students and the assigned supervisor. Defence schedule and published
+ * result are present-but-null until those slices land — no fake data,
+ * and no other group member's individual scores ever serialise
+ * (FR-121).
+ */
+
+export const TOPIC_STATUS_OR_NONE = [
+  "NO_TOPIC_PROPOSED",
+  "SUBMITTED_AWAITING_SUPERVISOR",
+  "UNDER_SUPERVISOR_REVIEW",
+  "APPROVED",
+  "REJECTED",
+  "ALTERNATIVE_SUGGESTED",
+  "SUPERSEDED",
+] as const;
+export const topicStatusOrNoneSchema = z.enum(TOPIC_STATUS_OR_NONE);
+export type TopicStatusOrNone = z.infer<typeof topicStatusOrNoneSchema>;
+
+export const PENDING_ACTIONS = [
+  "TOPIC_AWAITING_REVIEW",
+  "SUBMISSION_AWAITING_REVIEW",
+  "EXTENSION_REQUEST_PENDING",
+  "OVERDUE_SUBMISSION",
+  // FR-088 lists it; no producer until the assessment slice, so the
+  // filter is contract-complete but currently matches nothing.
+  "PERFORMANCE_ASSESSMENT_PENDING",
+] as const;
+export const pendingActionSchema = z.enum(PENDING_ACTIONS);
+export type PendingAction = z.infer<typeof pendingActionSchema>;
+
+export const DEADLINE_INDICATORS = [
+  "ON_TRACK",
+  "DUE_SOON",
+  "OVERDUE",
+  "SUBMITTED_ON_TIME",
+  "SUBMITTED_LATE",
+  "APPROVED",
+  "LOCKED",
+] as const;
+export const deadlineIndicatorSchema = z.enum(DEADLINE_INDICATORS);
+export type DeadlineIndicator = z.infer<typeof deadlineIndicatorSchema>;
+
+export const projectMilestoneStateValueSchema = z.enum(ProjectMilestoneState);
+
+/** Compact per-milestone progress (FR-098/FR-100/FR-101). */
+export const milestoneProgressDtoSchema = z.object({
+  milestoneId: uuidSchema,
+  sequenceNumber: z.number().int().positive(),
+  title: z.string().min(1).max(150),
+  milestoneType: milestoneTypeSchema,
+  state: projectMilestoneStateValueSchema,
+  effectiveDeadlineUtc: isoDateTimeUtcSchema,
+  institutionTimezone: z.string().min(1),
+  deadlineDisplay: z.string().min(1),
+  deadlineIndicator: deadlineIndicatorSchema,
+  isOverdue: z.boolean(),
+  isDueSoon: z.boolean(),
+  versionCount: z.number().int().nonnegative(),
+  latestVersionNumber: z.number().int().nonnegative(),
+  latestSubmittedAtUtc: isoDateTimeUtcSchema.nullable(),
+  latestReviewDecision: reviewDecisionSchema.nullable(),
+  approvedVersionId: uuidSchema.nullable(),
+  approvedAtUtc: isoDateTimeUtcSchema.nullable(),
+});
+export type MilestoneProgressDtoInput = z.infer<
+  typeof milestoneProgressDtoSchema
+>;
+
+/** Approved/total progress summary (FR-099). */
+export const progressSummaryDtoSchema = z.object({
+  totalMilestones: z.number().int().nonnegative(),
+  approvedMilestones: z.number().int().nonnegative(),
+  completionPercentage: z.number().min(0).max(100),
+  currentMilestoneId: uuidSchema.nullable(),
+  currentMilestoneSequence: z.number().int().positive().nullable(),
+  currentMilestoneTitle: z.string().nullable(),
+  currentMilestoneState: projectMilestoneStateValueSchema.nullable(),
+  overdueCount: z.number().int().nonnegative(),
+  pendingReviewCount: z.number().int().nonnegative(),
+  pendingExtensionCount: z.number().int().nonnegative(),
+});
+export type ProgressSummaryDtoInput = z.infer<typeof progressSummaryDtoSchema>;
+
+/** One project row on supervisor dashboard / coordinator monitoring. */
+export const projectProgressSummaryDtoSchema = z.object({
+  projectId: uuidSchema,
+  programmeId: uuidSchema,
+  programmeName: z.string(),
+  programmeCode: z.string(),
+  academicSessionId: uuidSchema,
+  academicSessionLabel: z.string(),
+  projectType: z.enum(["INDIVIDUAL", "GROUP"]),
+  groupId: uuidSchema.nullable(),
+  groupCode: z.string().nullable(),
+  lifecycleStatus: z.string(),
+  // Null on coordinator monitoring (metadata-only, decision 6).
+  approvedTopicTitle: z.string().nullable(),
+  topicStatus: topicStatusOrNoneSchema,
+  assignedSupervisorUserId: uuidSchema.nullable(),
+  assignedSupervisorName: z.string().nullable(),
+  students: z.array(
+    z.object({
+      studentRegistrationId: uuidSchema,
+      studentUserId: uuidSchema,
+      fullName: z.string(),
+      matriculationNumber: z.string(),
+      isDesignatedSubmitter: z.boolean(),
+    }),
+  ),
+  progress: progressSummaryDtoSchema,
+  milestones: z.array(milestoneProgressDtoSchema),
+  pendingActions: z.array(pendingActionSchema),
+  isOverdue: z.boolean(),
+  latestActivityAtUtc: isoDateTimeUtcSchema.nullable(),
+  workspacePath: z.string(),
+});
+export type ProjectProgressSummaryDtoInput = z.infer<
+  typeof projectProgressSummaryDtoSchema
+>;
