@@ -56,6 +56,7 @@ import type {
   UpdateGroupSubmitterResult,
 } from "./allocation-group.types.js";
 import { appendCoordinatorAudit } from "./coordinator-audit.js";
+import { materialiseProjectMilestoneStates } from "./milestone-state.js";
 import {
   assertCoordinatorCommand,
   assertCoordinatorScopeWritable,
@@ -654,6 +655,14 @@ export class AllocationGroupService {
           },
           select: { id: true, lifecycle_status: true },
         });
+        // Slice 5 Step 1: materialise milestone states for the new
+        // project (all LOCKED until topic approval, FR-090).
+        await materialiseProjectMilestoneStates(tx, {
+          institutionId: scope.institutionId,
+          programmeId: scope.programmeId,
+          academicSessionId: scope.academicSessionId,
+          projectId: project.id,
+        });
         await tx.student_project_registrations.update({
           where: { id: registration.id },
           data: {
@@ -772,6 +781,13 @@ export class AllocationGroupService {
             project_type: ProjectType.GROUP,
           },
           select: { id: true },
+        });
+        // Slice 5 Step 1: materialise milestone states (FR-090 gating).
+        await materialiseProjectMilestoneStates(tx, {
+          institutionId: scope.institutionId,
+          programmeId: scope.programmeId,
+          academicSessionId: scope.academicSessionId,
+          projectId: project.id,
         });
         const group = await tx.project_groups.create({
           data: {

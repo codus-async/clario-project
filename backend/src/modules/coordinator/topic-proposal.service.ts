@@ -24,6 +24,7 @@ import {
   TOPIC_PROPOSAL_SUBMITTED_NOTIFICATION_EVENT,
 } from "../../infrastructure/outbox/outbox-events.js";
 import { acquireInstitutionLifecycleLock } from "../institution/institution-capacity.js";
+import { unlockFirstMilestoneOnTopicApproval } from "./milestone-state.js";
 import { appendScopedAudit } from "./coordinator-audit.js";
 import {
   assertCoordinatorCommand,
@@ -771,6 +772,15 @@ export class TopicProposalService {
                 ProjectLifecycleStatus.ACTIVE_SUPERVISION as project_lifecycle_status_enum,
               updated_at: reviewedAt,
             },
+          });
+          // Slice 5 Step 1: topic approval unlocks Milestone 1
+          // (FR-090/BR-10); materialises any missing states first.
+          await unlockFirstMilestoneOnTopicApproval(tx, {
+            institutionId: access.project.institutionId,
+            programmeId: access.project.programmeId,
+            academicSessionId: access.project.academicSessionId,
+            projectId: access.project.id,
+            now: reviewedAt,
           });
         }
 

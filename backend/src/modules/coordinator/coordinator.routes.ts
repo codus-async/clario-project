@@ -34,6 +34,13 @@ import {
   reassignSupervisorBodySchema,
 } from "./schemas/supervisor-assignment.schemas.js";
 import {
+  createMilestoneBodySchema,
+  milestoneIdParamsSchema,
+  reorderMilestonesBodySchema,
+  updateMilestoneBodySchema,
+  updateProgrammeGuidelinesBodySchema,
+} from "./schemas/milestones.schemas.js";
+import {
   bulkImportCohortStudentsQuerySchema,
   cohortStudentIdParamsSchema,
   listCohortStudentsQuerySchema,
@@ -172,6 +179,33 @@ export function createCoordinatorRouter(
     createParamsValidator(projectIdParamsSchema),
     createBodyValidator(reassignSupervisorBodySchema),
     controller.reassignSupervisor,
+  );
+  router.get("/milestones", controller.listMilestones);
+  router.post(
+    "/milestones",
+    createBodyValidator(createMilestoneBodySchema),
+    controller.createMilestone,
+  );
+  router.put(
+    "/milestones/order",
+    createBodyValidator(reorderMilestonesBodySchema),
+    controller.reorderMilestones,
+  );
+  router.patch(
+    "/milestones/:milestone_id",
+    createParamsValidator(milestoneIdParamsSchema),
+    createBodyValidator(updateMilestoneBodySchema),
+    controller.updateMilestone,
+  );
+  router.delete(
+    "/milestones/:milestone_id",
+    createParamsValidator(milestoneIdParamsSchema),
+    controller.deleteMilestone,
+  );
+  router.put(
+    "/programme-guidelines",
+    createBodyValidator(updateProgrammeGuidelinesBodySchema),
+    controller.updateProgrammeGuidelines,
   );
   router.post(
     "/groups/:group_id/members/:registration_id/transfer",
