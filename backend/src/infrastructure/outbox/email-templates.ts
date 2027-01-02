@@ -59,6 +59,15 @@ import {
  * from its envelope here, at dispatch time, and never persisted in clear.
  */
 
+/**
+ * A rendered email plus its app-relative deep link (null for credential
+ * mail, whose link carries a live token and is never persisted). The
+ * relay uses the path for the in-app notification's target (F-72).
+ */
+export interface RenderedOutboxEmail extends EmailMessage {
+  deepLinkPath: string | null;
+}
+
 export interface OutboxEventRecord {
   id: string;
   institutionId: string | null;
@@ -373,7 +382,7 @@ export class EmailTemplateRenderer {
     this.appBaseUrl = options.appBaseUrl.replace(/\/+$/, "");
   }
 
-  render(event: OutboxEventRecord): EmailMessage {
+  render(event: OutboxEventRecord): RenderedOutboxEmail {
     switch (event.eventType) {
       case AUTH_PASSWORD_RESET_REQUESTED_EVENT:
         return this.renderPasswordReset(event);
@@ -448,7 +457,7 @@ export class EmailTemplateRenderer {
     }
   }
 
-  private renderPasswordReset(event: OutboxEventRecord): EmailMessage {
+  private renderPasswordReset(event: OutboxEventRecord): RenderedOutboxEmail {
     const parsed = passwordResetPayloadSchema.safeParse(event.payload);
     if (!parsed.success) {
       throw new OutboxPayloadValidationError(
@@ -483,10 +492,11 @@ export class EmailTemplateRenderer {
       ].join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
+      deepLinkPath: null,
     };
   }
 
-  private renderOnboardingInvitation(event: OutboxEventRecord): EmailMessage {
+  private renderOnboardingInvitation(event: OutboxEventRecord): RenderedOutboxEmail {
     const parsed = onboardingInvitationPayloadSchema.safeParse(event.payload);
     if (!parsed.success) {
       throw new OutboxPayloadValidationError(
@@ -523,12 +533,13 @@ export class EmailTemplateRenderer {
       ].join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
+      deepLinkPath: null,
     };
   }
 
   private renderPlatformAdminInvitation(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const parsed = platformAdminInvitationPayloadSchema.safeParse(
       event.payload,
     );
@@ -571,12 +582,13 @@ export class EmailTemplateRenderer {
       ].join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
+      deepLinkPath: null,
     };
   }
 
   private renderInstitutionalUserInvitation(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const parsed = institutionalUserInvitationPayloadSchema.safeParse(
       event.payload,
     );
@@ -622,12 +634,13 @@ export class EmailTemplateRenderer {
       text: lines.join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
+      deepLinkPath: null,
     };
   }
 
   private renderSubscriptionStatusChanged(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const parsed = subscriptionStatusChangedPayloadSchema.safeParse(
       event.payload,
     );
@@ -673,12 +686,13 @@ export class EmailTemplateRenderer {
       text: lines.join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
+      deepLinkPath: "/institution/billing",
     };
   }
 
   private renderCoordinatorAppointmentNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const parsed =
       coordinatorAppointmentNotificationPayloadSchema.safeParse(event.payload);
     if (!parsed.success) {
@@ -706,6 +720,7 @@ export class EmailTemplateRenderer {
       ].join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
+      deepLinkPath: "/coordinator",
     };
   }
 
@@ -743,7 +758,7 @@ export class EmailTemplateRenderer {
     },
     subject: string,
     lines: string[],
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     return {
       to: payload.email,
       subject,
@@ -757,12 +772,13 @@ export class EmailTemplateRenderer {
       ].join("\n"),
       idempotencyKey: event.id,
       eventType: event.eventType,
+      deepLinkPath: payload.deep_link_path ?? "/",
     };
   }
 
   private renderCohortRegistrationNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       cohortRegistrationNotificationPayloadSchema,
       event,
@@ -780,7 +796,7 @@ export class EmailTemplateRenderer {
 
   private renderProjectGroupAssignmentNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       projectGroupAssignmentNotificationPayloadSchema,
       event,
@@ -798,7 +814,7 @@ export class EmailTemplateRenderer {
 
   private renderProjectGroupSubmitterNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       projectGroupSubmitterNotificationPayloadSchema,
       event,
@@ -821,7 +837,7 @@ export class EmailTemplateRenderer {
 
   private renderProjectGroupMembershipNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       projectGroupMembershipNotificationPayloadSchema,
       event,
@@ -838,7 +854,7 @@ export class EmailTemplateRenderer {
 
   private renderTopicProposalSubmittedNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       topicProposalSubmittedNotificationPayloadSchema,
       event,
@@ -856,7 +872,7 @@ export class EmailTemplateRenderer {
 
   private renderTopicProposalDecisionNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       topicProposalDecisionNotificationPayloadSchema,
       event,
@@ -880,7 +896,7 @@ export class EmailTemplateRenderer {
 
   private renderTopicAlternativeResponseNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       topicAlternativeResponseNotificationPayloadSchema,
       event,
@@ -900,7 +916,7 @@ export class EmailTemplateRenderer {
 
   private renderSupervisorAssignmentNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       supervisorAssignmentNotificationPayloadSchema,
       event,
@@ -923,7 +939,7 @@ export class EmailTemplateRenderer {
 
   private renderSupervisorReassignmentNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       supervisorReassignmentNotificationPayloadSchema,
       event,
@@ -966,7 +982,7 @@ export class EmailTemplateRenderer {
 
   private renderMilestoneDeadlineNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       milestoneDeadlineNotificationPayloadSchema,
       event,
@@ -984,7 +1000,7 @@ export class EmailTemplateRenderer {
 
   private renderSubmissionReceivedNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       submissionReceivedNotificationPayloadSchema,
       event,
@@ -1002,7 +1018,7 @@ export class EmailTemplateRenderer {
 
   private renderSubmissionReviewDecisionNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       submissionReviewDecisionNotificationPayloadSchema,
       event,
@@ -1026,7 +1042,7 @@ export class EmailTemplateRenderer {
 
   private renderDiscussionEntryNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       discussionEntryNotificationPayloadSchema,
       event,
@@ -1044,7 +1060,7 @@ export class EmailTemplateRenderer {
 
   private renderSharedDocumentNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       sharedDocumentNotificationPayloadSchema,
       event,
@@ -1062,7 +1078,7 @@ export class EmailTemplateRenderer {
 
   private renderExtensionRequestedNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       extensionRequestedNotificationPayloadSchema,
       event,
@@ -1080,7 +1096,7 @@ export class EmailTemplateRenderer {
 
   private renderExtensionRecommendationNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       extensionRecommendationNotificationPayloadSchema,
       event,
@@ -1100,7 +1116,7 @@ export class EmailTemplateRenderer {
 
   private renderExtensionDecisionNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       extensionDecisionNotificationPayloadSchema,
       event,
@@ -1120,7 +1136,7 @@ export class EmailTemplateRenderer {
 
   private renderDeadlineReminderNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       deadlineReminderNotificationPayloadSchema,
       event,
@@ -1138,7 +1154,7 @@ export class EmailTemplateRenderer {
 
   private renderOverdueAlertNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       overdueAlertNotificationPayloadSchema,
       event,
@@ -1156,7 +1172,7 @@ export class EmailTemplateRenderer {
 
   private renderLatePenaltyOverrideNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       latePenaltyOverrideNotificationPayloadSchema,
       event,
@@ -1174,7 +1190,7 @@ export class EmailTemplateRenderer {
 
   private renderExaminerAppointmentNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       examinerNotificationPayloadSchema,
       event,
@@ -1192,7 +1208,7 @@ export class EmailTemplateRenderer {
 
   private renderExaminerRemovalNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       examinerNotificationPayloadSchema,
       event,
@@ -1210,7 +1226,7 @@ export class EmailTemplateRenderer {
 
   private renderDefenceScheduleNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       defenceScheduleNotificationPayloadSchema,
       event,
@@ -1237,7 +1253,7 @@ export class EmailTemplateRenderer {
 
   private renderExaminerAssessmentNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       examinerAssessmentNotificationPayloadSchema,
       event,
@@ -1264,7 +1280,7 @@ export class EmailTemplateRenderer {
   }
   private renderSupervisorAssessmentNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       supervisorAssessmentNotificationPayloadSchema,
       event,
@@ -1292,7 +1308,7 @@ export class EmailTemplateRenderer {
 
   private renderResultConsolidationNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       resultConsolidationNotificationPayloadSchema,
       event,
@@ -1312,7 +1328,7 @@ export class EmailTemplateRenderer {
 
   private renderAssessmentReminderNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       assessmentReminderNotificationPayloadSchema,
       event,
@@ -1332,7 +1348,7 @@ export class EmailTemplateRenderer {
 
   private renderResultPublicationNotification(
     event: OutboxEventRecord,
-  ): EmailMessage {
+  ): RenderedOutboxEmail {
     const payload = this.parseSlice4Payload(
       resultPublicationNotificationPayloadSchema,
       event,

@@ -23,6 +23,7 @@ import { withTenantTransaction } from "../../infrastructure/database/tenant-tran
 import type {
   EmailMessage,
   EmailSender,
+  EmailSendResult,
 } from "../../infrastructure/outbox/email-sender.js";
 import { EmailTemplateRenderer } from "../../infrastructure/outbox/email-templates.js";
 import { AUTH_PASSWORD_RESET_REQUESTED_EVENT } from "../../infrastructure/outbox/outbox-events.js";
@@ -345,12 +346,13 @@ describe("F-71 outbox relay", () => {
     readonly messages: EmailMessage[] = [];
     failuresRemaining = 0;
 
-    async send(message: EmailMessage): Promise<void> {
+    async send(message: EmailMessage): Promise<EmailSendResult> {
       if (this.failuresRemaining > 0) {
         this.failuresRemaining -= 1;
         throw new Error("email provider unreachable");
       }
       this.messages.push(message);
+      return { providerMessageId: null };
     }
   }
 
