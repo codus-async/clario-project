@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   AssessmentSubmissionStatus,
+  DefenceScheduleStatus,
   ExaminerAppointmentStatus,
 } from "../enums/contracts.js";
 import { isoDateTimeUtcSchema } from "./scalars.js";
@@ -77,3 +78,70 @@ export const projectExaminersDtoSchema = z.strictObject({
   appointments: z.array(examinerAppointmentDtoSchema),
 });
 export type ProjectExaminersDto = z.infer<typeof projectExaminersDtoSchema>;
+
+/**
+ * Slice 6 Step 2 defence scheduling contracts (F-49, FR-165–FR-168).
+ * One schedule per project (schema unique); reschedule updates in
+ * place (SCHEDULED → RESCHEDULED), cancellation deletes before
+ * completion (decision 8 — no CANCELLED enum), coordinator marks
+ * COMPLETED (decision 11). Times are UTC instants with the institution
+ * timezone + display renderings alongside (milestone pattern);
+ * `venue_location`/`instructions_notes` are nullable only so the
+ * coordinator workspace variant can redact them (metadata-only,
+ * decision 6) — coordinator schedule responses always carry the venue.
+ */
+export const defenceScheduleStatusSchema = z.enum(DefenceScheduleStatus);
+
+/** FR-165 venue bounds; instructions cap mirrors other note fields. */
+export const DEFENCE_VENUE_MIN_LENGTH = 3;
+export const DEFENCE_VENUE_MAX_LENGTH = 250;
+export const DEFENCE_INSTRUCTIONS_MAX_LENGTH = 5000;
+/** Sanity cap: a single project defence slot, not a full-day block. */
+export const DEFENCE_MAX_DURATION_MINUTES = 480;
+
+/**
+ * Decision 9: examiner/panel double-booking blocks (409), venue
+ * overlap only warns — the warning rides on the mutation response.
+ */
+export const defenceScheduleWarningSchema = z.strictObject({
+  code: z.literal("VENUE_OVERLAP"),
+  message: z.string().min(1),
+  conflicting_schedule_id: z.uuid(),
+  conflicting_project_id: z.uuid(),
+});
+export type DefenceScheduleWarning = z.infer<
+  typeof defenceScheduleWarningSchema
+>;
+
+export const defenceScheduleDtoSchema = z.strictObject({
+  schedule_id: z.uuid(),
+  project_id: z.uuid(),
+  panel_id: z.uuid().nullable(),
+  defence_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  start_time_utc: isoDateTimeUtcSchema,
+  end_time_utc: isoDateTimeUtcSchema,
+  institution_timezone: z.string().min(1),
+  start_display: z.string().min(1),
+  end_display: z.string().min(1),
+  venue_location: z
+    .string()
+    .min(DEFENCE_VENUE_MIN_LENGTH)
+    .max(DEFENCE_VENUE_MAX_LENGTH)
+    .nullable(),
+  instructions_notes: z
+    .string()
+    .max(DEFENCE_INSTRUCTIONS_MAX_LENGTH)
+    .nullable(),
+  status: defenceScheduleStatusSchema,
+  warnings: z.array(defenceScheduleWarningSchema),
+  created_at: isoDateTimeUtcSchema,
+  updated_at: isoDateTimeUtcSchema,
+});
+export type DefenceScheduleDto = z.infer<typeof defenceScheduleDtoSchema>;
+
+export const defenceScheduleListDtoSchema = z.strictObject({
+  items: z.array(defenceScheduleDtoSchema),
+});
+export type DefenceScheduleListDto = z.infer<
+  typeof defenceScheduleListDtoSchema
+>;

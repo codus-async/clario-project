@@ -17,6 +17,7 @@ import {
 } from "@clario/shared-contracts";
 
 import { formatDeadlineDisplay } from "./milestone.serializer.js";
+import type { DefenceScheduleWire } from "./defence-schedule.serializer.js";
 import type { ProjectRelationship } from "./coordinator.types.js";
 
 /**
@@ -27,7 +28,8 @@ import type { ProjectRelationship } from "./coordinator.types.js";
  * approved/proposed topic titles, document filenames, submission notes
  * and shared-draft titles are null there, while states, counts,
  * timestamps, names and matriculation numbers remain. Defence schedule
- * and published result are present-but-null until those slices land;
+ * is live (F-49; venue/instructions redacted for coordinator) and
+ * published result is present-but-null until that slice lands;
  * another group member's individual scores never serialise (FR-121).
  */
 
@@ -198,8 +200,11 @@ export interface ProjectWorkspaceWire {
   /** Group submission ledger (FR-127/FR-128); same rows as roadmap. */
   submission_ledger: MilestoneProgressWire[];
   pending_actions: PendingAction[];
-  /** Present-but-null until the defence slice (FR-086, no fake data). */
-  defence_schedule: null;
+  /**
+   * Live defence schedule (F-49, FR-168) or null when unscheduled.
+   * Coordinator variant redacts venue/instructions (metadata-only).
+   */
+  defence_schedule: DefenceScheduleWire | null;
   /** Present-but-null until results slice; FR-121 privacy by absence. */
   published_result: null;
   latest_activity_at: string | null;
