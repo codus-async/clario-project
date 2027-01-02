@@ -69,3 +69,17 @@ export interface ExaminerAssessmentStructureWire {
   examiner_defence_criteria: AssessmentCriterionBody[];
   grade_scale_bands: GradeScaleBandBody[];
 }
+
+/**
+ * F-56 supervisor-facing rubric subset (FR-193/FR-198, BR-17):
+ * supervisor criteria/maximum + optional OD-07 due date only —
+ * examiner criteria/maxima, consolidation/rounding internals and
+ * grade bands never serialise to a supervisor.
+ */
+export interface SupervisorAssessmentStructureWire {
+  is_configured: boolean;
+  is_locked: boolean;
+  supervisor_max_marks: string;
+  supervisor_criteria: AssessmentCriterionBody[];
+  supervisor_assessment_due_utc: string | null;
+}

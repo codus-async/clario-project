@@ -380,3 +380,111 @@ export const examinerAssessmentDtoSchema = z.strictObject({
 export type ExaminerAssessmentDto = z.infer<
   typeof examinerAssessmentDtoSchema
 >;
+
+/**
+ * Slice 6 Step 5 supervisor performance assessment contracts
+ * (F-56/F-39, FR-129–FR-132, FR-193–FR-198, BR-17/BR-18/BR-21).
+ * Per-student by construction: an individual project carries one
+ * sheet, a group project one sheet per ACTIVE member, each with
+ * its own criterion scores/feedback/total (F-39). Examiner scores,
+ * late penalties and co-member sheets never serialise to anyone
+ * else (BR-17/FR-121); the supervisor sees only their own sheets
+ * for the project. Scores are exact NUMERIC(10,4) strings; the
+ * total is computed server-side in integer ten-thousandths and
+ * client totals are rejected by the strict boundary schemas.
+ */
+/** F-56 qualitative feedback bounds (spec §D validations). */
+export const SUPERVISOR_FEEDBACK_MIN_LENGTH = 15;
+export const SUPERVISOR_FEEDBACK_MAX_LENGTH = 3_000;
+export const SUPERVISOR_CRITERION_COMMENT_MAX_LENGTH = 2_000;
+
+export const supervisorCriterionScoreDtoSchema = z.strictObject({
+  criterion_id: z.string().min(1).max(64),
+  awarded_score: assessmentMarksSchema,
+  max_marks: assessmentMarksSchema,
+  comment: z
+    .string()
+    .max(SUPERVISOR_CRITERION_COMMENT_MAX_LENGTH)
+    .nullable(),
+});
+export type SupervisorCriterionScoreDto = z.infer<
+  typeof supervisorCriterionScoreDtoSchema
+>;
+
+/**
+ * Supervisor-facing rubric subset (FR-193/FR-198): supervisor
+ * criteria/maximum + optional due date only. Examiner criteria,
+ * consolidation/rounding internals and grade bands are absent
+ * (BR-17 independence).
+ */
+export const supervisorAssessmentStructureDtoSchema = z.strictObject({
+  is_configured: z.boolean(),
+  is_locked: z.boolean(),
+  supervisor_max_marks: assessmentMarksSchema,
+  supervisor_criteria: z
+    .array(examinerCriterionDtoSchema)
+    .min(1)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+  /** Optional OD-07 due date; overdue is flagged, never a hard block. */
+  supervisor_assessment_due_utc: isoDateTimeUtcSchema.nullable(),
+});
+export type SupervisorAssessmentStructureDto = z.infer<
+  typeof supervisorAssessmentStructureDtoSchema
+>;
+
+/**
+ * One student's sheet. `assessment_id`/`supervisor_user_id`/
+ * `updated_at` are null until first draft/submit (the sheet is
+ * generated per student on read, FR-129, without a write).
+ * `supervisor_user_id` records who last scored; after reassignment
+ * the ACTIVE supervisor inherits the sheet (decision 14).
+ */
+export const supervisorAssessmentDtoSchema = z.strictObject({
+  assessment_id: z.uuid().nullable(),
+  project_id: z.uuid(),
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  student_full_name: z.string().min(1),
+  matriculation_number: z.string().min(1),
+  is_designated_submitter: z.boolean(),
+  supervisor_user_id: z.uuid().nullable(),
+  status: examinerAssessmentStatusSchema,
+  criterion_scores: z
+    .array(supervisorCriterionScoreDtoSchema)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+  supervisor_total_score: assessmentMarksSchema,
+  supervisor_max_marks: assessmentMarksSchema,
+  qualitative_feedback: z
+    .string()
+    .max(SUPERVISOR_FEEDBACK_MAX_LENGTH)
+    .nullable(),
+  revision_number: z.number().int().min(1),
+  edit_reason: z
+    .string()
+    .max(ASSESSMENT_EDIT_REASON_MAX_LENGTH)
+    .nullable(),
+  result_approval_status: z.enum(ResultApprovalStatus),
+  submitted_at: isoDateTimeUtcSchema.nullable(),
+  last_edited_at: isoDateTimeUtcSchema.nullable(),
+  updated_at: isoDateTimeUtcSchema.nullable(),
+});
+export type SupervisorAssessmentDto = z.infer<
+  typeof supervisorAssessmentDtoSchema
+>;
+
+/** `GET /supervisor/projects/{id}/assessments` (FR-129/FR-194). */
+export const supervisorAssessmentsDtoSchema = z.strictObject({
+  project_id: z.uuid(),
+  project_type: examinerProjectTypeSchema,
+  lifecycle_status: examinerProjectLifecycleStatusSchema,
+  result_approval_status: z.enum(ResultApprovalStatus),
+  assessment_structure: supervisorAssessmentStructureDtoSchema,
+  student_count: z.number().int().min(0),
+  submitted_count: z.number().int().min(0),
+  /** Due date passed with sheets outstanding (FR-198; Step 6 monitoring). */
+  is_overdue: z.boolean(),
+  assessments: z.array(supervisorAssessmentDtoSchema),
+});
+export type SupervisorAssessmentsDto = z.infer<
+  typeof supervisorAssessmentsDtoSchema
+>;

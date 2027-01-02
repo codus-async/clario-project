@@ -33,6 +33,7 @@ import {
   EXAMINER_REMOVAL_NOTIFICATION_EVENT,
   DEFENCE_SCHEDULE_NOTIFICATION_EVENT,
   EXAMINER_ASSESSMENT_NOTIFICATION_EVENT,
+  SUPERVISOR_ASSESSMENT_NOTIFICATION_EVENT,
 } from "./outbox-events.js";
 
 /**
@@ -312,6 +313,13 @@ const examinerAssessmentNotificationPayloadSchema = z.object({
   action: z.enum(["SUBMITTED", "EDITED", "REAPPROVAL_REQUIRED"]),
 });
 
+/** F-56 supervisor assessment payload (FR-196/FR-197): no scores/feedback. */
+const supervisorAssessmentNotificationPayloadSchema = z.object({
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+  action: z.enum(["SUBMITTED", "EDITED", "REAPPROVAL_REQUIRED"]),
+});
+
 /** F-49 defence schedule payload (FR-168): date/time/venue, no instructions. */
 const defenceScheduleNotificationPayloadSchema = z.object({
   ...slice4NotificationBase,
@@ -403,6 +411,8 @@ export class EmailTemplateRenderer {
         return this.renderDefenceScheduleNotification(event);
       case EXAMINER_ASSESSMENT_NOTIFICATION_EVENT:
         return this.renderExaminerAssessmentNotification(event);
+      case SUPERVISOR_ASSESSMENT_NOTIFICATION_EVENT:
+        return this.renderSupervisorAssessmentNotification(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -1216,6 +1226,33 @@ export class EmailTemplateRenderer {
       payload.action === "REAPPROVAL_REQUIRED"
         ? "[Clario] Examiner assessment edited — re-approval required"
         : "[Clario] Examiner assessment submitted",
+      [
+        headline,
+        "Sign in to Clario to review assessment completion for the project.",
+      ],
+    );
+  }
+  private renderSupervisorAssessmentNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      supervisorAssessmentNotificationPayloadSchema,
+      event,
+    );
+    const headline = {
+      SUBMITTED:
+        "A supervisor has submitted a student performance assessment for a project in your programme.",
+      EDITED:
+        "A supervisor has edited a submitted student performance assessment for a project in your programme.",
+      REAPPROVAL_REQUIRED:
+        "A supervisor edited a submitted student performance assessment after result approval; the project now requires coordinator re-approval before publication.",
+    }[payload.action];
+    return this.slice4Message(
+      event,
+      payload,
+      payload.action === "REAPPROVAL_REQUIRED"
+        ? "[Clario] Supervisor assessment edited — re-approval required"
+        : "[Clario] Supervisor assessment submitted",
       [
         headline,
         "Sign in to Clario to review assessment completion for the project.",

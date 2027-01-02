@@ -36,6 +36,15 @@ import type { ExtensionService } from "./extension.service.js";
 import type { AssessmentStructureService } from "./assessment-structure.service.js";
 import type { ExaminerMaterialService } from "./examiner-material.service.js";
 import type { ExaminerAssessmentService } from "./examiner-assessment.service.js";
+import type { SupervisorAssessmentService } from "./supervisor-assessment.service.js";
+import {
+  saveSupervisorAssessmentDraftBodySchema,
+  submitSupervisorAssessmentBodySchema,
+  supervisorProjectParamsSchema,
+  supervisorStudentAssessmentParamsSchema,
+  type SupervisorProjectParams,
+  type SupervisorStudentAssessmentParams,
+} from "./supervisor-assessment.schemas.js";
 import {
   saveExaminerAssessmentDraftBodySchema,
   submitExaminerAssessmentBodySchema,
@@ -123,6 +132,8 @@ function requireWorkspaceActor(req: Request): WorkspaceCommandBase {
 }
 
 export {
+  supervisorProjectParamsSchema,
+  supervisorStudentAssessmentParamsSchema,
   examinerProjectParamsSchema,
   listExaminerProjectsQuerySchema,
   coordinatorExtensionParamsSchema,
@@ -169,6 +180,9 @@ export interface WorkspaceController {
   getExaminationPackage: RequestHandler;
   saveExaminerAssessmentDraft: RequestHandler;
   submitExaminerAssessment: RequestHandler;
+  getSupervisorAssessments: RequestHandler;
+  saveSupervisorAssessmentDraft: RequestHandler;
+  submitSupervisorAssessment: RequestHandler;
 }
 
 /** Mandatory idempotency token (DAT-05): either documented header name. */
@@ -241,6 +255,7 @@ export function createWorkspaceController(deps: {
   assessmentStructureService: AssessmentStructureService;
   examinerMaterialService: ExaminerMaterialService;
   examinerAssessmentService: ExaminerAssessmentService;
+  supervisorAssessmentService: SupervisorAssessmentService;
 }): WorkspaceController {
   const downloadDocument: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -706,6 +721,55 @@ export function createWorkspaceController(deps: {
     );
   };
 
+  /** `GET /supervisor/projects/{id}/assessments` (FR-129/FR-194). */
+  const getSupervisorAssessments: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id } =
+      getValidatedParams<SupervisorProjectParams>(req);
+    res.status(200).json(
+      await deps.supervisorAssessmentService.getAssessments({
+        ...command,
+        projectId: project_id,
+      }),
+    );
+  };
+
+  /**
+   * `PUT /supervisor/projects/{id}/students/{student_user_id}/
+   * assessment/draft` (FR-193/FR-194).
+   */
+  const saveSupervisorAssessmentDraft: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id, student_user_id } =
+      getValidatedParams<SupervisorStudentAssessmentParams>(req);
+    res.status(200).json(
+      await deps.supervisorAssessmentService.saveDraft({
+        ...command,
+        projectId: project_id,
+        studentUserId: student_user_id,
+        body: parseBody(saveSupervisorAssessmentDraftBodySchema, req.body),
+      }),
+    );
+  };
+
+  /**
+   * `POST /supervisor/projects/{id}/students/{student_user_id}/
+   * assessment/submit` (FR-196/FR-197).
+   */
+  const submitSupervisorAssessment: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id, student_user_id } =
+      getValidatedParams<SupervisorStudentAssessmentParams>(req);
+    res.status(200).json(
+      await deps.supervisorAssessmentService.submit({
+        ...command,
+        projectId: project_id,
+        studentUserId: student_user_id,
+        body: parseBody(submitSupervisorAssessmentBodySchema, req.body),
+      }),
+    );
+  };
+
   return {
     downloadDocument,
     submitSubmission,
@@ -735,5 +799,8 @@ export function createWorkspaceController(deps: {
     getExaminationPackage,
     saveExaminerAssessmentDraft,
     submitExaminerAssessment,
+    getSupervisorAssessments,
+    saveSupervisorAssessmentDraft,
+    submitSupervisorAssessment,
   };
 }
