@@ -1,6 +1,10 @@
 import { env } from "../../config/env.js";
 import { appendAuditRecord } from "../../infrastructure/audit/audit-writer.js";
-import { withTenantTransaction } from "../../infrastructure/database/tenant-transaction.js";
+import { prisma } from "../../infrastructure/database/prisma.js";
+import {
+  withInstitutionScopeTransaction,
+  withTenantTransaction,
+} from "../../infrastructure/database/tenant-transaction.js";
 import { LocalFsStorageAdapter } from "../../infrastructure/storage/local-fs-storage.js";
 import {
   BypassMalwareScanner,
@@ -9,17 +13,20 @@ import {
 } from "../../infrastructure/storage/malware-scanner.js";
 import { S3StorageAdapter } from "../../infrastructure/storage/s3-storage.js";
 import type { ObjectStorageAdapter } from "../../infrastructure/storage/storage.types.js";
+import { DeadlineSchedulerService } from "./deadline-scheduler.service.js";
 import {
   DocumentService,
   type WorkspaceDependencies,
 } from "./document.service.js";
 import { ExtensionService } from "./extension.service.js";
+import { AssessmentStructureService } from "./assessment-structure.service.js";
 import { LatePenaltyService } from "./late-penalty.service.js";
 import { ReviewService } from "./review.service.js";
 import { SharedDocumentService } from "./shared-document.service.js";
 import { SubmissionService } from "./submission.service.js";
 import { createWorkspaceController } from "./workspace.controller.js";
 import {
+  createCoordinatorAssessmentStructureRouter,
   createCoordinatorExtensionsRouter,
   createCoordinatorLatePenaltiesRouter,
   createDocumentsRouter,
@@ -113,6 +120,21 @@ export const latePenaltyService = new LatePenaltyService({
   dependencies: workspaceDependencies,
 });
 
+export const assessmentStructureService = new AssessmentStructureService({
+  dependencies: workspaceDependencies,
+});
+
+/** F-79/F-80 sweep, run by the worker process (Step 8). */
+export const deadlineSchedulerService = new DeadlineSchedulerService({
+  listInstitutions: () =>
+    prisma.institutions.findMany({
+      select: { id: true, name: true, timezone_iana: true },
+      orderBy: [{ created_at: "asc" }, { id: "asc" }],
+    }),
+  runInInstitutionScopeTransaction: withInstitutionScopeTransaction,
+  auditWriter: { appendAuditRecord },
+});
+
 const workspaceController = createWorkspaceController({
   documentService,
   submissionService,
@@ -120,6 +142,7 @@ const workspaceController = createWorkspaceController({
   sharedDocumentService,
   extensionService,
   latePenaltyService,
+  assessmentStructureService,
 });
 
 export const documentsRouter = createDocumentsRouter(workspaceController);
@@ -133,3 +156,6 @@ export const coordinatorExtensionsRouter =
   createCoordinatorExtensionsRouter(workspaceController);
 export const coordinatorLatePenaltiesRouter =
   createCoordinatorLatePenaltiesRouter(workspaceController);
+
+export const coordinatorAssessmentStructureRouter =
+  createCoordinatorAssessmentStructureRouter(workspaceController);

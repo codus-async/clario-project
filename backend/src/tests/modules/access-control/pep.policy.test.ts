@@ -1433,6 +1433,7 @@ describe("Slice 5 route classification (F-18, BR-25, Step 0 pins)", () => {
     "/api/v1/coordinator/extensions",
     "/api/v1/coordinator/extensions/123/decision",
     "/api/v1/coordinator/late-penalty-policy",
+    "/api/v1/coordinator/assessment-structure",
     "/api/v1/coordinator/late-penalties/123/override",
     "/api/v1/projects/123/milestones/456/submissions",
     "/api/v1/projects/123/submissions/456/review",
