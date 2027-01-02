@@ -31,6 +31,7 @@ import {
   LATE_PENALTY_OVERRIDE_NOTIFICATION_EVENT,
   EXAMINER_APPOINTMENT_NOTIFICATION_EVENT,
   EXAMINER_REMOVAL_NOTIFICATION_EVENT,
+  DEFENCE_SCHEDULE_NOTIFICATION_EVENT,
 } from "./outbox-events.js";
 
 /**
@@ -303,6 +304,20 @@ const examinerNotificationPayloadSchema = z.object({
   project_id: z.uuid(),
 });
 
+/** F-49 defence schedule payload (FR-168): date/time/venue, no instructions. */
+const defenceScheduleNotificationPayloadSchema = z.object({
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+  recipient_kind: z.enum(["STUDENT", "SUPERVISOR", "EXAMINER"]),
+  action: z.enum(["SCHEDULED", "RESCHEDULED", "CANCELLED", "COMPLETED"]),
+  defence_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  start_time_utc: z.iso.datetime(),
+  end_time_utc: z.iso.datetime(),
+  institution_timezone: z.string().min(1),
+  venue_location: z.string().min(3).max(250),
+  status: z.enum(["SCHEDULED", "RESCHEDULED", "COMPLETED"]),
+});
+
 export interface EmailTemplateRendererOptions {
   cipher: PayloadCipher;
   /** Public base URL of the web client, for deep links (no trailing slash). */
@@ -376,6 +391,8 @@ export class EmailTemplateRenderer {
         return this.renderExaminerAppointmentNotification(event);
       case EXAMINER_REMOVAL_NOTIFICATION_EVENT:
         return this.renderExaminerRemovalNotification(event);
+      case DEFENCE_SCHEDULE_NOTIFICATION_EVENT:
+        return this.renderDefenceScheduleNotification(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -1139,5 +1156,32 @@ export class EmailTemplateRenderer {
         "Sign in to Clario to see your current assigned examination work.",
       ],
     );
+  }
+
+  private renderDefenceScheduleNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      defenceScheduleNotificationPayloadSchema,
+      event,
+    );
+    const when = `${this.formatDeadline(payload.start_time_utc, payload.institution_timezone)} to ${this.formatDeadline(payload.end_time_utc, payload.institution_timezone)}`;
+    const headline = {
+      SCHEDULED: "Your project defence has been scheduled.",
+      RESCHEDULED: "Your project defence has been rescheduled.",
+      CANCELLED: "Your project defence schedule has been cancelled.",
+      COMPLETED: "Your project defence has been marked completed.",
+    }[payload.action];
+    const subject = {
+      SCHEDULED: "[Clario] Defence scheduled",
+      RESCHEDULED: "[Clario] Defence rescheduled",
+      CANCELLED: "[Clario] Defence schedule cancelled",
+      COMPLETED: "[Clario] Defence completed",
+    }[payload.action];
+    return this.slice4Message(event, payload, subject, [
+      headline,
+      `Date: ${payload.defence_date}. Time: ${when}. Venue: ${payload.venue_location}.`,
+      "Sign in to Clario to see the defence schedule and any instructions.",
+    ]);
   }
 }

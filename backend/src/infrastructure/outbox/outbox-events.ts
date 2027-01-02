@@ -159,3 +159,11 @@ export const EXAMINER_APPOINTMENT_NOTIFICATION_EVENT =
 /** Examiner removed before submit: notify the examiner (FR-157). */
 export const EXAMINER_REMOVAL_NOTIFICATION_EVENT =
   "EXAMINER_REMOVAL_NOTIFICATION";
+
+/**
+ * Defence scheduled/rescheduled/cancelled/completed (F-49, FR-168):
+ * notify students/group + supervisor + examiners with date/time/venue.
+ * Instructions text never enters the payload.
+ */
+export const DEFENCE_SCHEDULE_NOTIFICATION_EVENT =
+  "DEFENCE_SCHEDULE_NOTIFICATION";

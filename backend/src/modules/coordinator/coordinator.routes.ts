@@ -53,6 +53,11 @@ import {
   updateCohortStudentBodySchema,
 } from "./schemas/cohort-students.schemas.js";
 import {
+  createDefenceScheduleBodySchema,
+  defenceScheduleIdParamsSchema,
+  updateDefenceScheduleBodySchema,
+} from "./schemas/defence-schedule.schemas.js";
+import {
   appointExaminersBodySchema,
   assignExaminerBodySchema,
   createExaminationPanelBodySchema,
@@ -220,6 +225,35 @@ export function createCoordinatorRouter(
     createParamsValidator(projectExaminerParamsSchema),
     createBodyValidator(removeExaminerBodySchema),
     controller.removeExaminer,
+  );
+  // Slice 6 Step 2 (F-49): defence scheduling under the confidential
+  // coordinator prefix (IA/PA denied, FR-165–FR-168).
+  router.post(
+    "/defence-schedules",
+    createBodyValidator(createDefenceScheduleBodySchema),
+    controller.createDefenceSchedule,
+  );
+  router.get("/defence-schedules", controller.listDefenceSchedules);
+  router.get(
+    "/defence-schedules/:schedule_id",
+    createParamsValidator(defenceScheduleIdParamsSchema),
+    controller.getDefenceSchedule,
+  );
+  router.patch(
+    "/defence-schedules/:schedule_id",
+    createParamsValidator(defenceScheduleIdParamsSchema),
+    createBodyValidator(updateDefenceScheduleBodySchema),
+    controller.updateDefenceSchedule,
+  );
+  router.delete(
+    "/defence-schedules/:schedule_id",
+    createParamsValidator(defenceScheduleIdParamsSchema),
+    controller.deleteDefenceSchedule,
+  );
+  router.post(
+    "/defence-schedules/:schedule_id/complete",
+    createParamsValidator(defenceScheduleIdParamsSchema),
+    controller.completeDefenceSchedule,
   );
   router.get(
     "/progress-monitoring",

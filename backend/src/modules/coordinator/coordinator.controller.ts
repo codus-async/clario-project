@@ -16,6 +16,7 @@ import type { CohortStudentService } from "./cohort-student.service.js";
 import type { MilestoneService } from "./milestone.service.js";
 import type { SupervisorAssignmentService } from "./supervisor-assignment.service.js";
 import type { ExaminerAppointmentService } from "./examiner-appointment.service.js";
+import type { DefenceScheduleService } from "./defence-schedule.service.js";
 import type { TopicProposalService } from "./topic-proposal.service.js";
 import type { WorkspaceProgressService } from "./workspace-progress.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
@@ -51,6 +52,11 @@ import type {
   ProjectExaminerParams,
   RemoveExaminerBody,
 } from "./schemas/examiner-appointment.schemas.js";
+import type {
+  CreateDefenceScheduleBody,
+  DefenceScheduleIdParams,
+  UpdateDefenceScheduleBody,
+} from "./schemas/defence-schedule.schemas.js";
 import type {
   CreateMilestoneBody,
   MilestoneIdParams,
@@ -116,6 +122,12 @@ export interface CoordinatorController {
   assignExaminer: RequestHandler;
   listProjectExaminers: RequestHandler;
   removeExaminer: RequestHandler;
+  createDefenceSchedule: RequestHandler;
+  listDefenceSchedules: RequestHandler;
+  getDefenceSchedule: RequestHandler;
+  updateDefenceSchedule: RequestHandler;
+  deleteDefenceSchedule: RequestHandler;
+  completeDefenceSchedule: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
@@ -126,6 +138,7 @@ export function createCoordinatorController(deps: {
   milestoneService: MilestoneService;
   workspaceProgressService: WorkspaceProgressService;
   examinerAppointmentService: ExaminerAppointmentService;
+  defenceScheduleService: DefenceScheduleService;
 }): CoordinatorController {
   const cohortService = deps.cohortStudentService;
   const allocationService = deps.allocationGroupService;
@@ -134,6 +147,7 @@ export function createCoordinatorController(deps: {
   const milestoneService = deps.milestoneService;
   const workspaceProgressService = deps.workspaceProgressService;
   const examinerService = deps.examinerAppointmentService;
+  const defenceService = deps.defenceScheduleService;
 
   const listStudents: RequestHandler = async (req, res) => {
     const scope = requireCoordinatorActor(req);
@@ -612,6 +626,69 @@ export function createCoordinatorController(deps: {
     );
   };
 
+  /** `POST /coordinator/defence-schedules` (F-49, FR-165). */
+  const createDefenceSchedule: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<CreateDefenceScheduleBody>(req);
+    res.status(201).json(await defenceService.createSchedule({ ...scope, body }));
+  };
+
+  /** `GET /coordinator/defence-schedules` (F-49 list for IDs). */
+  const listDefenceSchedules: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    res.status(200).json(await defenceService.listSchedules({ ...scope }));
+  };
+
+  /** `GET /coordinator/defence-schedules/{schedule_id}` (F-49). */
+  const getDefenceSchedule: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { schedule_id } = getValidatedParams<DefenceScheduleIdParams>(req);
+    res
+      .status(200)
+      .json(await defenceService.getSchedule({ ...scope, scheduleId: schedule_id }));
+  };
+
+  /** `PATCH /coordinator/defence-schedules/{schedule_id}` (FR-167). */
+  const updateDefenceSchedule: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { schedule_id } = getValidatedParams<DefenceScheduleIdParams>(req);
+    const body = getValidatedBody<UpdateDefenceScheduleBody>(req);
+    res
+      .status(200)
+      .json(
+        await defenceService.updateSchedule({
+          ...scope,
+          scheduleId: schedule_id,
+          body,
+        }),
+      );
+  };
+
+  /** `DELETE /coordinator/defence-schedules/{schedule_id}` (decision 8). */
+  const deleteDefenceSchedule: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { schedule_id } = getValidatedParams<DefenceScheduleIdParams>(req);
+    res
+      .status(200)
+      .json(
+        await defenceService.deleteSchedule({ ...scope, scheduleId: schedule_id }),
+      );
+  };
+
+  /** `POST /coordinator/defence-schedules/{schedule_id}/complete` (decision 11). */
+  const completeDefenceSchedule: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { schedule_id } = getValidatedParams<DefenceScheduleIdParams>(req);
+    res
+      .status(200)
+      .json(
+        await defenceService.completeSchedule({
+          ...scope,
+          scheduleId: schedule_id,
+        }),
+      );
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -650,5 +727,11 @@ export function createCoordinatorController(deps: {
     assignExaminer,
     listProjectExaminers,
     removeExaminer,
+    createDefenceSchedule,
+    listDefenceSchedules,
+    getDefenceSchedule,
+    updateDefenceSchedule,
+    deleteDefenceSchedule,
+    completeDefenceSchedule,
   };
 }

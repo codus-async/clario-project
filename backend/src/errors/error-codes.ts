@@ -55,6 +55,8 @@ export const ERROR_CODES = {
   ASSESSMENT_STRUCTURE_LOCKED: "ASSESSMENT_STRUCTURE_LOCKED",
   EXAMINER_APPOINTMENT_STATE_CONFLICT:
     "EXAMINER_APPOINTMENT_STATE_CONFLICT",
+  DEFENCE_SCHEDULE_STATE_CONFLICT: "DEFENCE_SCHEDULE_STATE_CONFLICT",
+  DEFENCE_SCHEDULE_CONFLICT: "DEFENCE_SCHEDULE_CONFLICT",
 } as const;
 
 export type DocumentedErrorCode =
@@ -199,5 +201,13 @@ export const ERROR_METADATA: Record<
   EXAMINER_APPOINTMENT_STATE_CONFLICT: {
     status: 409,
     title: "Examiner Appointment State Conflict",
+  },
+  DEFENCE_SCHEDULE_STATE_CONFLICT: {
+    status: 409,
+    title: "Defence Schedule State Conflict",
+  },
+  DEFENCE_SCHEDULE_CONFLICT: {
+    status: 409,
+    title: "Defence Schedule Conflict",
   },
 };
