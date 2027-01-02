@@ -6,12 +6,17 @@ import {
 } from "../../middleware/request-validation.js";
 import { createDocumentUploadMiddleware } from "../../infrastructure/storage/document-upload.js";
 import {
+  coordinatorExtensionParamsSchema,
   groupDocumentParamsSchema,
   groupParamsSchema,
+  listCoordinatorExtensionsQuerySchema,
+  listExtensionsQuerySchema,
   listSharedDocumentsQuerySchema,
   listDiscussionsQuerySchema,
   listSubmissionVersionsQuerySchema,
+  projectExtensionParamsSchema,
   projectMilestoneParamsSchema,
+  projectParamsSchema,
   projectSubmissionParamsSchema,
   storageObjectIdParamsSchema,
   type WorkspaceController,
@@ -134,6 +139,64 @@ export function createGroupSharedDocumentsRouter(
     "/:group_id/shared-documents/:document_id/promote",
     createParamsValidator(groupDocumentParamsSchema),
     controller.promoteSharedDocument,
+  );
+  return router;
+}
+
+/**
+ * Deadline extension routes (F-42, Step 6), mounted at
+ * `/api/v1/projects`. The `/projects/{id}/extensions` prefix is
+ * PEP-confidential (Step 0), so IA/PA are denied before any handler;
+ * the service re-checks relationship on every request.
+ */
+export function createProjectExtensionsRouter(
+  controller: WorkspaceController,
+): Router {
+  const router: Router = Router();
+  router.post(
+    "/:project_id/extensions",
+    createParamsValidator(projectParamsSchema),
+    createDocumentUploadMiddleware({ optionalFile: true }),
+    controller.createExtension,
+  );
+  router.get(
+    "/:project_id/extensions",
+    createParamsValidator(projectParamsSchema),
+    createQueryValidator(listExtensionsQuerySchema),
+    controller.listExtensions,
+  );
+  router.get(
+    "/:project_id/extensions/:extension_id",
+    createParamsValidator(projectExtensionParamsSchema),
+    controller.getExtension,
+  );
+  router.post(
+    "/:project_id/extensions/:extension_id/supervisor-recommendation",
+    createParamsValidator(projectExtensionParamsSchema),
+    controller.supervisorRecommendation,
+  );
+  return router;
+}
+
+/**
+ * Coordinator extension queue + decision (F-42, Step 6), mounted at
+ * `/api/v1/coordinator`. PEP-confidential prefix (Step 0); scope
+ * comes from the bound appointment only (BR-03), payloads are
+ * metadata-only with the evidence-download exception (decision 6).
+ */
+export function createCoordinatorExtensionsRouter(
+  controller: WorkspaceController,
+): Router {
+  const router: Router = Router();
+  router.get(
+    "/extensions",
+    createQueryValidator(listCoordinatorExtensionsQuerySchema),
+    controller.listCoordinatorExtensions,
+  );
+  router.post(
+    "/extensions/:extension_id/decision",
+    createParamsValidator(coordinatorExtensionParamsSchema),
+    controller.coordinatorExtensionDecision,
   );
   return router;
 }
