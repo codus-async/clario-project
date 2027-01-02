@@ -31,6 +31,19 @@ import {
   type ProjectMilestoneParams,
 } from "./submission.schemas.js";
 import type { SubmissionService } from "./submission.service.js";
+import type { SharedDocumentService } from "./shared-document.service.js";
+import {
+  createSharedDocumentBodySchema,
+  groupDocumentParamsSchema,
+  groupParamsSchema,
+  listSharedDocumentsQuerySchema,
+  patchSharedDocumentBodySchema,
+  promoteSharedDocumentBodySchema,
+  reviseSharedDocumentBodySchema,
+  type GroupDocumentParams,
+  type GroupParams,
+  type ListSharedDocumentsQuery,
+} from "./shared-document.schemas.js";
 import type { WorkspaceCommandBase } from "./workspace.types.js";
 
 export const storageObjectIdParamsSchema = z
@@ -73,6 +86,9 @@ function requireWorkspaceActor(req: Request): WorkspaceCommandBase {
 }
 
 export {
+  groupDocumentParamsSchema,
+  groupParamsSchema,
+  listSharedDocumentsQuerySchema,
   listDiscussionsQuerySchema,
   listSubmissionVersionsQuerySchema,
   projectMilestoneParamsSchema,
@@ -86,6 +102,13 @@ export interface WorkspaceController {
   reviewSubmission: RequestHandler;
   listDiscussions: RequestHandler;
   postDiscussion: RequestHandler;
+  listSharedDocuments: RequestHandler;
+  createSharedDocument: RequestHandler;
+  getSharedDocument: RequestHandler;
+  reviseSharedDocument: RequestHandler;
+  patchSharedDocument: RequestHandler;
+  archiveSharedDocument: RequestHandler;
+  promoteSharedDocument: RequestHandler;
 }
 
 /** Mandatory idempotency token (DAT-05): either documented header name. */
@@ -152,6 +175,7 @@ export function createWorkspaceController(deps: {
   documentService: DocumentService;
   submissionService: SubmissionService;
   reviewService: ReviewService;
+  sharedDocumentService: SharedDocumentService;
 }): WorkspaceController {
   const downloadDocument: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -319,6 +343,118 @@ export function createWorkspaceController(deps: {
     }
   };
 
+  /** `GET /groups/{group_id}/shared-documents` (F-37 list). */
+  const listSharedDocuments: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { group_id } = getValidatedParams<GroupParams>(req);
+    const query = getValidatedQuery<ListSharedDocumentsQuery>(req);
+    res.status(200).json(
+      await deps.sharedDocumentService.listSharedDocuments({
+        ...command,
+        groupId: group_id,
+        query,
+      }),
+    );
+  };
+
+  /** `POST /groups/{group_id}/shared-documents` (any member, FR-122). */
+  const createSharedDocument: RequestHandler = async (req, res) => {
+    const file = req.file;
+    try {
+      const command = requireWorkspaceActor(req);
+      const { group_id } = getValidatedParams<GroupParams>(req);
+      const uploaded = requireUploadedFile(req);
+      const result = await deps.sharedDocumentService.createSharedDocument({
+        ...command,
+        groupId: group_id,
+        filePath: uploaded.path,
+        originalName: uploaded.originalname,
+        idempotencyToken: requireIdempotencyToken(req),
+        body: parseBody(createSharedDocumentBodySchema, req.body),
+      });
+      res.status(result.idempotent_replay ? 200 : 201).json(result);
+    } finally {
+      await removeUploadedTempFile(file);
+    }
+  };
+
+  const getSharedDocument: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { group_id, document_id } =
+      getValidatedParams<GroupDocumentParams>(req);
+    res.status(200).json(
+      await deps.sharedDocumentService.getSharedDocument({
+        ...command,
+        groupId: group_id,
+        documentId: document_id,
+      }),
+    );
+  };
+
+  const reviseSharedDocument: RequestHandler = async (req, res) => {
+    const file = req.file;
+    try {
+      const command = requireWorkspaceActor(req);
+      const { group_id, document_id } =
+        getValidatedParams<GroupDocumentParams>(req);
+      const uploaded = requireUploadedFile(req);
+      const result = await deps.sharedDocumentService.reviseSharedDocument({
+        ...command,
+        groupId: group_id,
+        documentId: document_id,
+        filePath: uploaded.path,
+        originalName: uploaded.originalname,
+        idempotencyToken: requireIdempotencyToken(req),
+        body: parseBody(reviseSharedDocumentBodySchema, req.body),
+      });
+      res.status(result.idempotent_replay ? 200 : 201).json(result);
+    } finally {
+      await removeUploadedTempFile(file);
+    }
+  };
+
+  const patchSharedDocument: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { group_id, document_id } =
+      getValidatedParams<GroupDocumentParams>(req);
+    res.status(200).json(
+      await deps.sharedDocumentService.patchSharedDocument({
+        ...command,
+        groupId: group_id,
+        documentId: document_id,
+        body: parseBody(patchSharedDocumentBodySchema, req.body),
+      }),
+    );
+  };
+
+  const archiveSharedDocument: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { group_id, document_id } =
+      getValidatedParams<GroupDocumentParams>(req);
+    res.status(200).json(
+      await deps.sharedDocumentService.archiveSharedDocument({
+        ...command,
+        groupId: group_id,
+        documentId: document_id,
+      }),
+    );
+  };
+
+  /** Promote to formal submission (FR-126, designated submitter). */
+  const promoteSharedDocument: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { group_id, document_id } =
+      getValidatedParams<GroupDocumentParams>(req);
+    const result = await deps.sharedDocumentService.promoteSharedDocument({
+      ...command,
+      groupId: group_id,
+      documentId: document_id,
+      idempotencyToken: requireIdempotencyToken(req),
+      body: parseBody(promoteSharedDocumentBodySchema, req.body),
+    });
+    res.status(result.idempotent_replay ? 200 : 201).json(result);
+  };
+
   return {
     downloadDocument,
     submitSubmission,
@@ -326,5 +462,12 @@ export function createWorkspaceController(deps: {
     reviewSubmission,
     listDiscussions,
     postDiscussion,
+    listSharedDocuments,
+    createSharedDocument,
+    getSharedDocument,
+    reviseSharedDocument,
+    patchSharedDocument,
+    archiveSharedDocument,
+    promoteSharedDocument,
   };
 }

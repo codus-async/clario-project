@@ -534,3 +534,140 @@ export const submissionReviewResultDtoSchema = z.object({
 export type SubmissionReviewResultDtoInput = z.infer<
   typeof submissionReviewResultDtoSchema
 >;
+
+/**
+ * Slice 5 Step 5 shared group document contracts (F-37,
+ * FR-122–FR-126). Any active group member uploads/revises/archives
+ * (BR-08 gates only promotion to a formal submission); the assigned
+ * supervisor reads/downloads; coordinator payloads are metadata-only
+ * (decision 6: title, filename, revision notes and download path
+ * null). Archive hides from the active list while revisions stay
+ * member-downloadable (decision 13); promotion copies bytes to a new
+ * immutable formal object, never aliases (BR-11). The schema has no
+ * description column, so metadata editing is title + milestone tag.
+ */
+
+/** FR-124/validations: document title 3–150 chars. */
+export const SHARED_DOCUMENT_TITLE_MIN_LENGTH = 3;
+export const SHARED_DOCUMENT_TITLE_MAX_LENGTH = 150;
+/** DB check: revision_notes ≤ 500 chars. */
+export const SHARED_DOCUMENT_REVISION_NOTES_MAX_LENGTH = 500;
+
+export const SHARED_DOCUMENT_STATUSES = ["ACTIVE", "ARCHIVED"] as const;
+export const sharedDocumentStatusSchema = z.enum(SHARED_DOCUMENT_STATUSES);
+export type SharedDocumentStatus = z.infer<typeof sharedDocumentStatusSchema>;
+
+export const createSharedDocumentRequestDtoSchema = z
+  .object({
+    documentTitle: z
+      .string()
+      .trim()
+      .min(SHARED_DOCUMENT_TITLE_MIN_LENGTH)
+      .max(SHARED_DOCUMENT_TITLE_MAX_LENGTH),
+    targetMilestoneId: uuidSchema.optional(),
+    revisionNotes: z
+      .string()
+      .trim()
+      .max(SHARED_DOCUMENT_REVISION_NOTES_MAX_LENGTH)
+      .optional()
+      .transform((value) =>
+        value === undefined || value === "" ? undefined : value,
+      ),
+  })
+  .strict();
+export type CreateSharedDocumentRequestDtoInput = z.infer<
+  typeof createSharedDocumentRequestDtoSchema
+>;
+
+export const reviseSharedDocumentRequestDtoSchema = z
+  .object({
+    revisionNotes: z
+      .string()
+      .trim()
+      .max(SHARED_DOCUMENT_REVISION_NOTES_MAX_LENGTH)
+      .optional()
+      .transform((value) =>
+        value === undefined || value === "" ? undefined : value,
+      ),
+  })
+  .strict();
+export type ReviseSharedDocumentRequestDtoInput = z.infer<
+  typeof reviseSharedDocumentRequestDtoSchema
+>;
+
+/** Metadata patch (FR-124): title and/or milestone tag (null clears). */
+export const patchSharedDocumentRequestDtoSchema = z
+  .object({
+    documentTitle: z
+      .string()
+      .trim()
+      .min(SHARED_DOCUMENT_TITLE_MIN_LENGTH)
+      .max(SHARED_DOCUMENT_TITLE_MAX_LENGTH)
+      .optional(),
+    targetMilestoneId: uuidSchema.nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.documentTitle !== undefined ||
+      value.targetMilestoneId !== undefined,
+    { message: "At least one metadata field must be supplied." },
+  );
+export type PatchSharedDocumentRequestDtoInput = z.infer<
+  typeof patchSharedDocumentRequestDtoSchema
+>;
+
+/** Promotion (FR-126): designated submitter only (BR-08). */
+export const promoteSharedDocumentRequestDtoSchema = z
+  .object({
+    milestoneId: uuidSchema,
+    /** Defaults to the document's latest revision. */
+    revisionNumber: z.number().int().positive().optional(),
+    submissionNotes: z.string().trim().max(2000).optional(),
+    revisionSummary: z.string().trim().min(10).max(2000).optional(),
+  })
+  .strict();
+export type PromoteSharedDocumentRequestDtoInput = z.infer<
+  typeof promoteSharedDocumentRequestDtoSchema
+>;
+
+/** One preserved revision (FR-125: uploader + timestamp). */
+export const sharedDocumentRevisionDtoSchema = z.object({
+  id: uuidSchema,
+  sharedDocumentId: uuidSchema,
+  revisionNumber: z.number().int().positive(),
+  storageObjectId: uuidSchema,
+  // Null on coordinator metadata-only payloads (decision 6).
+  downloadPath: z.string().nullable(),
+  sanitizedFileName: z.string().nullable(),
+  validatedExtension: allowedFileExtensionSchema,
+  fileSizeBytes: fileSizeBytesSchema,
+  uploadedByUserId: uuidSchema,
+  uploadedByFullName: z.string().nullable(),
+  revisionNotes: z.string().nullable(),
+  createdAtUtc: isoDateTimeUtcSchema,
+});
+export type SharedDocumentRevisionDtoInput = z.infer<
+  typeof sharedDocumentRevisionDtoSchema
+>;
+
+/** One shared working document with its latest revision summary. */
+export const sharedDocumentDtoSchema = z.object({
+  id: uuidSchema,
+  groupId: uuidSchema,
+  projectId: uuidSchema,
+  // Null on coordinator metadata-only payloads (decision 6).
+  documentTitle: z.string().nullable(),
+  targetMilestoneId: uuidSchema.nullable(),
+  targetMilestoneTitle: z.string().nullable(),
+  targetMilestoneSequenceNumber: z.number().int().positive().nullable(),
+  status: sharedDocumentStatusSchema,
+  currentRevisionNumber: z.number().int().positive(),
+  latestRevision: sharedDocumentRevisionDtoSchema,
+  lastUploadedByUserId: uuidSchema,
+  lastUploadedByFullName: z.string().nullable(),
+  createdAtUtc: isoDateTimeUtcSchema,
+  updatedAtUtc: isoDateTimeUtcSchema,
+  idempotentReplay: z.boolean(),
+});
+export type SharedDocumentDtoInput = z.infer<typeof sharedDocumentDtoSchema>;

@@ -23,6 +23,7 @@ import {
 } from "./modules/coordinator/coordinator.dependencies.js";
 import {
   documentsRouter,
+  groupSharedDocumentsRouter,
   projectSubmissionsRouter,
 } from "./modules/workspace/workspace.dependencies.js";
 
@@ -76,6 +77,8 @@ export function createApp(): Express {
   // PEP-confidential (IA/PA denied, BR-25); the service re-checks
   // per-project relationship on every request (F-77, decision 5/6).
   app.use("/api/v1/documents", documentsRouter);
+  // Slice 5 Step 5 (F-37): shared group documents, PEP-confidential.
+  app.use("/api/v1/groups", groupSharedDocumentsRouter);
 
   app.use(errorHandler);
 
