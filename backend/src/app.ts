@@ -30,6 +30,7 @@ import {
   groupSharedDocumentsRouter,
   projectExtensionsRouter,
   projectSubmissionsRouter,
+  supervisorAssessmentRouter,
 } from "./modules/workspace/workspace.dependencies.js";
 
 export function createApp(): Express {
@@ -86,6 +87,9 @@ export function createApp(): Express {
   app.use("/api/v1/projects", projectExtensionsRouter);
   // Slice 5 Step 2 (F-28/F-31): supervisor dashboard, PEP-confidential.
   app.use("/api/v1/supervisor", supervisorRouter);
+  // Slice 6 Step 5 (F-56/F-39): supervisor per-student performance
+  // assessment, same PEP-confidential prefix, ACTIVE-history only.
+  app.use("/api/v1/supervisor", supervisorAssessmentRouter);
   // Slice 5 Step 0 (F-76–F-78): authorised document download only.
   // PEP-confidential (IA/PA denied, BR-25); the service re-checks
   // per-project relationship on every request (F-77, decision 5/6).

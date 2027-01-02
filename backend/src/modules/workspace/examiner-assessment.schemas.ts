@@ -1,56 +1,30 @@
 import {
-  ASSESSMENT_EDIT_REASON_MAX_LENGTH,
-  ASSESSMENT_EDIT_REASON_MIN_LENGTH,
-  ASSESSMENT_MAX_CRITERIA_PER_COMPONENT,
-  EXAMINER_CRITERION_COMMENT_MAX_LENGTH,
   EXAMINER_FEEDBACK_MAX_LENGTH,
   EXAMINER_FEEDBACK_MIN_LENGTH,
-  assessmentMarksSchema,
 } from "@clario/shared-contracts";
 import { z } from "zod";
 
+import {
+  assessmentEditReasonSchema,
+  criterionScoresSchema,
+} from "./assessment.schemas.js";
+
+export {
+  storedCriterionScoreSchema,
+  storedCriterionScoresSchema,
+  type CriterionScoreInput,
+  type StoredCriterionScore,
+} from "./assessment.schemas.js";
+
 /**
  * F-52–F-55 examiner assessment boundary schemas (Slice 6 Step 4,
- * FR-178–FR-192). Strict objects: tenant/examiner/appointment scope
+ * FR-178–FR-192), built on the shared assessment schemas
+ * (Steps 4–5). Strict objects: tenant/examiner/appointment scope
  * never comes from the client (session + ACTIVE appointment only,
  * SEC-13), and subtotals/total are never accepted — the server
  * computes them in integer ten-thousandths (FR-184/FR-186).
  * Scores are exact NUMERIC(10,4) strings, never floats.
  */
-
-const criterionScoreInputSchema = z.strictObject({
-  criterion_id: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/),
-  awarded_score: assessmentMarksSchema,
-  comment: z
-    .string()
-    .trim()
-    .min(1)
-    .max(EXAMINER_CRITERION_COMMENT_MAX_LENGTH)
-    .nullable()
-    .default(null),
-});
-export type CriterionScoreInput = z.infer<typeof criterionScoreInputSchema>;
-
-function criterionScoresSchema(field: string) {
-  return z
-    .array(criterionScoreInputSchema)
-    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT)
-    .superRefine((scores, ctx) => {
-      const seen = new Set<string>();
-      for (const score of scores) {
-        if (seen.has(score.criterion_id)) {
-          ctx.addIssue({
-            code: "custom",
-            message: `${field} contains duplicate criterion_id "${score.criterion_id}".`,
-          });
-        }
-        seen.add(score.criterion_id);
-      }
-    });
-}
 
 /**
  * `PUT /examiner/projects/{id}/assessment/draft` (FR-180/FR-183/
@@ -99,31 +73,8 @@ export const submitExaminerAssessmentBodySchema = z.strictObject({
     .trim()
     .min(EXAMINER_FEEDBACK_MIN_LENGTH)
     .max(EXAMINER_FEEDBACK_MAX_LENGTH),
-  edit_reason: z
-    .string()
-    .trim()
-    .min(ASSESSMENT_EDIT_REASON_MIN_LENGTH)
-    .max(ASSESSMENT_EDIT_REASON_MAX_LENGTH)
-    .nullable()
-    .default(null),
+  edit_reason: assessmentEditReasonSchema,
 });
 export type SubmitExaminerAssessmentBody = z.infer<
   typeof submitExaminerAssessmentBodySchema
->;
-
-/** Stored JSONB criterion score (snapshot incl. max at scoring time). */
-export const storedCriterionScoreSchema = z.strictObject({
-  criterion_id: z.string().min(1).max(64),
-  awarded_score: assessmentMarksSchema,
-  max_marks: assessmentMarksSchema,
-  comment: z
-    .string()
-    .max(EXAMINER_CRITERION_COMMENT_MAX_LENGTH)
-    .nullable(),
-});
-export const storedCriterionScoresSchema = z
-  .array(storedCriterionScoreSchema)
-  .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT);
-export type StoredCriterionScore = z.infer<
-  typeof storedCriterionScoreSchema
 >;
