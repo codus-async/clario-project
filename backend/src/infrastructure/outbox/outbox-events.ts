@@ -146,3 +146,16 @@ export const OVERDUE_ALERT_NOTIFICATION_EVENT =
 /** Late-penalty override: notify student/group (FR-150). */
 export const LATE_PENALTY_OVERRIDE_NOTIFICATION_EVENT =
   "LATE_PENALTY_OVERRIDE_NOTIFICATION";
+
+/**
+ * Slice 6 examination notifications (F-46–F-62). Summary + deep link
+ * only — never scores, feedback or topic content (FR-248, BR-17).
+ */
+
+/** Examiner appointed to a project: notify the examiner (FR-156). */
+export const EXAMINER_APPOINTMENT_NOTIFICATION_EVENT =
+  "EXAMINER_APPOINTMENT_NOTIFICATION";
+
+/** Examiner removed before submit: notify the examiner (FR-157). */
+export const EXAMINER_REMOVAL_NOTIFICATION_EVENT =
+  "EXAMINER_REMOVAL_NOTIFICATION";

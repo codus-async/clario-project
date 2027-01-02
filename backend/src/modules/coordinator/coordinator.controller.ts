@@ -15,6 +15,7 @@ import type { AllocationGroupService } from "./allocation-group.service.js";
 import type { CohortStudentService } from "./cohort-student.service.js";
 import type { MilestoneService } from "./milestone.service.js";
 import type { SupervisorAssignmentService } from "./supervisor-assignment.service.js";
+import type { ExaminerAppointmentService } from "./examiner-appointment.service.js";
 import type { TopicProposalService } from "./topic-proposal.service.js";
 import type { WorkspaceProgressService } from "./workspace-progress.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
@@ -43,6 +44,13 @@ import type {
   ListCoordinatorSupervisorsQuery,
   ReassignSupervisorBody,
 } from "./schemas/supervisor-assignment.schemas.js";
+import type {
+  AppointExaminersBody,
+  AssignExaminerBody,
+  CreateExaminationPanelBody,
+  ProjectExaminerParams,
+  RemoveExaminerBody,
+} from "./schemas/examiner-appointment.schemas.js";
 import type {
   CreateMilestoneBody,
   MilestoneIdParams,
@@ -102,6 +110,12 @@ export interface CoordinatorController {
   getProjectWorkspace: RequestHandler;
   listSupervisorDashboardProjects: RequestHandler;
   coordinatorProgressMonitoring: RequestHandler;
+  createExaminationPanel: RequestHandler;
+  listExaminationPanels: RequestHandler;
+  appointExaminers: RequestHandler;
+  assignExaminer: RequestHandler;
+  listProjectExaminers: RequestHandler;
+  removeExaminer: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
@@ -111,6 +125,7 @@ export function createCoordinatorController(deps: {
   supervisorAssignmentService: SupervisorAssignmentService;
   milestoneService: MilestoneService;
   workspaceProgressService: WorkspaceProgressService;
+  examinerAppointmentService: ExaminerAppointmentService;
 }): CoordinatorController {
   const cohortService = deps.cohortStudentService;
   const allocationService = deps.allocationGroupService;
@@ -118,6 +133,7 @@ export function createCoordinatorController(deps: {
   const supervisorService = deps.supervisorAssignmentService;
   const milestoneService = deps.milestoneService;
   const workspaceProgressService = deps.workspaceProgressService;
+  const examinerService = deps.examinerAppointmentService;
 
   const listStudents: RequestHandler = async (req, res) => {
     const scope = requireCoordinatorActor(req);
@@ -534,6 +550,68 @@ export function createCoordinatorController(deps: {
     );
   };
 
+  /** `POST /coordinator/examination-panels` (F-47, FR-158/FR-159). */
+  const createExaminationPanel: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<CreateExaminationPanelBody>(req);
+    res.status(201).json(await examinerService.createPanel({ ...scope, body }));
+  };
+
+  /** `GET /coordinator/examination-panels` (F-47). */
+  const listExaminationPanels: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    res.status(200).json(await examinerService.listPanels({ ...scope }));
+  };
+
+  /** `POST /coordinator/projects/{project_id}/examiners` (F-46). */
+  const appointExaminers: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    const body = getValidatedBody<AppointExaminersBody>(req);
+    res.status(201).json(
+      await examinerService.appointExaminers({
+        ...scope,
+        projectId: project_id,
+        body,
+      }),
+    );
+  };
+
+  /** `POST /coordinator/projects/assign-examiner` (FR-155 bulk). */
+  const assignExaminer: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<AssignExaminerBody>(req);
+    res.status(201).json(await examinerService.assignExaminer({ ...scope, body }));
+  };
+
+  /** `GET /coordinator/projects/{project_id}/examiners` (F-46/F-47). */
+  const listProjectExaminers: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    res.status(200).json(
+      await examinerService.listProjectExaminers({
+        ...scope,
+        projectId: project_id,
+      }),
+    );
+  };
+
+  /** `DELETE .../examiners/{appointment_id}` (FR-157 soft-remove). */
+  const removeExaminer: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { project_id, appointment_id } =
+      getValidatedParams<ProjectExaminerParams>(req);
+    const body = getValidatedBody<RemoveExaminerBody>(req);
+    res.status(200).json(
+      await examinerService.removeExaminer({
+        ...scope,
+        projectId: project_id,
+        examinerAppointmentId: appointment_id,
+        body,
+      }),
+    );
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -566,5 +644,11 @@ export function createCoordinatorController(deps: {
     getProjectWorkspace,
     listSupervisorDashboardProjects,
     coordinatorProgressMonitoring,
+    createExaminationPanel,
+    listExaminationPanels,
+    appointExaminers,
+    assignExaminer,
+    listProjectExaminers,
+    removeExaminer,
   };
 }

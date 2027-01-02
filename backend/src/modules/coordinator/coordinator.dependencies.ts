@@ -4,6 +4,7 @@ import { MilestoneService } from "./milestone.service.js";
 import { SupervisorAssignmentService } from "./supervisor-assignment.service.js";
 import { TopicProposalService } from "./topic-proposal.service.js";
 import { WorkspaceProgressService } from "./workspace-progress.service.js";
+import { ExaminerAppointmentService } from "./examiner-appointment.service.js";
 import { createCoordinatorController } from "./coordinator.controller.js";
 import { coordinatorDependencies } from "./deps.js";
 import {
@@ -45,6 +46,10 @@ export const workspaceProgressService = new WorkspaceProgressService({
   dependencies: coordinatorDependencies,
 });
 
+export const examinerAppointmentService = new ExaminerAppointmentService({
+  dependencies: coordinatorDependencies,
+});
+
 const coordinatorController = createCoordinatorController({
   cohortStudentService,
   allocationGroupService,
@@ -52,6 +57,7 @@ const coordinatorController = createCoordinatorController({
   supervisorAssignmentService,
   milestoneService,
   workspaceProgressService,
+  examinerAppointmentService,
 });
 
 export const coordinatorRouter =

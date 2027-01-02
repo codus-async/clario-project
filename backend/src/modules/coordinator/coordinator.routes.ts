@@ -52,6 +52,13 @@ import {
   removeCohortStudentBodySchema,
   updateCohortStudentBodySchema,
 } from "./schemas/cohort-students.schemas.js";
+import {
+  appointExaminersBodySchema,
+  assignExaminerBodySchema,
+  createExaminationPanelBodySchema,
+  projectExaminerParamsSchema,
+  removeExaminerBodySchema,
+} from "./schemas/examiner-appointment.schemas.js";
 
 /**
  * Slice 4 route surfaces (REST Modules C/D), mounted after the F-66 PEP:
@@ -183,6 +190,36 @@ export function createCoordinatorRouter(
     createParamsValidator(projectIdParamsSchema),
     createBodyValidator(reassignSupervisorBodySchema),
     controller.reassignSupervisor,
+  );
+  // Slice 6 Step 1 (F-46–F-48): panels + examiner appointment under
+  // the confidential coordinator prefix (IA/PA denied, BR-16/SEC-13).
+  router.post(
+    "/examination-panels",
+    createBodyValidator(createExaminationPanelBodySchema),
+    controller.createExaminationPanel,
+  );
+  router.get("/examination-panels", controller.listExaminationPanels);
+  router.post(
+    "/projects/assign-examiner",
+    createBodyValidator(assignExaminerBodySchema),
+    controller.assignExaminer,
+  );
+  router.post(
+    "/projects/:project_id/examiners",
+    createParamsValidator(projectIdParamsSchema),
+    createBodyValidator(appointExaminersBodySchema),
+    controller.appointExaminers,
+  );
+  router.get(
+    "/projects/:project_id/examiners",
+    createParamsValidator(projectIdParamsSchema),
+    controller.listProjectExaminers,
+  );
+  router.delete(
+    "/projects/:project_id/examiners/:appointment_id",
+    createParamsValidator(projectExaminerParamsSchema),
+    createBodyValidator(removeExaminerBodySchema),
+    controller.removeExaminer,
   );
   router.get(
     "/progress-monitoring",
