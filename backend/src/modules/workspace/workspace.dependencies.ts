@@ -1,6 +1,10 @@
 import { env } from "../../config/env.js";
 import { appendAuditRecord } from "../../infrastructure/audit/audit-writer.js";
-import { withTenantTransaction } from "../../infrastructure/database/tenant-transaction.js";
+import { prisma } from "../../infrastructure/database/prisma.js";
+import {
+  withInstitutionScopeTransaction,
+  withTenantTransaction,
+} from "../../infrastructure/database/tenant-transaction.js";
 import { LocalFsStorageAdapter } from "../../infrastructure/storage/local-fs-storage.js";
 import {
   BypassMalwareScanner,
@@ -9,6 +13,7 @@ import {
 } from "../../infrastructure/storage/malware-scanner.js";
 import { S3StorageAdapter } from "../../infrastructure/storage/s3-storage.js";
 import type { ObjectStorageAdapter } from "../../infrastructure/storage/storage.types.js";
+import { DeadlineSchedulerService } from "./deadline-scheduler.service.js";
 import {
   DocumentService,
   type WorkspaceDependencies,
@@ -111,6 +116,17 @@ export const extensionService = new ExtensionService({
 
 export const latePenaltyService = new LatePenaltyService({
   dependencies: workspaceDependencies,
+});
+
+/** F-79/F-80 sweep, run by the worker process (Step 8). */
+export const deadlineSchedulerService = new DeadlineSchedulerService({
+  listInstitutions: () =>
+    prisma.institutions.findMany({
+      select: { id: true, name: true, timezone_iana: true },
+      orderBy: [{ created_at: "asc" }, { id: "asc" }],
+    }),
+  runInInstitutionScopeTransaction: withInstitutionScopeTransaction,
+  auditWriter: { appendAuditRecord },
 });
 
 const workspaceController = createWorkspaceController({

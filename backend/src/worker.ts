@@ -6,16 +6,19 @@ import {
 import { baseLogger } from "./infrastructure/logging/logger.js";
 import { createOutboxRelay } from "./infrastructure/outbox/outbox.dependencies.js";
 import { subscriptionService } from "./modules/billing/billing.dependencies.js";
+import { deadlineSchedulerService } from "./modules/workspace/workspace.dependencies.js";
 
 /**
  * Background worker process (architecture §2.1: asynchronous worker tier,
  * separate from the API server).
  *
  * Today it runs the F-71 transactional-outbox relay (poll
- * `transactional_outbox_events`, dispatch email, mark processed) and the
+ * `transactional_outbox_events`, dispatch email, mark processed), the
  * F-04 subscription expiry sweep (FR-016 grace/expiry transitions; lazy
  * reconciliation on reads means the sweep is a backstop, not the only
- * path). Run it
+ * path), and the F-79/F-80 deadline reminder/overdue sweep
+ * (FR-272–FR-275; `scheduled_deadline_jobs` is the durable schedule,
+ * catch-up after downtime is idempotent). Run it
  * alongside the API server:
  *
  * ```bash
@@ -31,6 +34,9 @@ const relay = createOutboxRelay();
 /** Expiry sweep cadence: at most once a minute regardless of relay poll. */
 const SUBSCRIPTION_SWEEP_INTERVAL_MS = 60_000;
 let lastSubscriptionSweepAt = 0;
+/** Deadline sweep cadence: at most once a minute regardless of relay poll. */
+const DEADLINE_SWEEP_INTERVAL_MS = 60_000;
+let lastDeadlineSweepAt = 0;
 let isShuttingDown = false;
 let pollTimer: NodeJS.Timeout | undefined;
 let inFlight: Promise<void> | undefined;
@@ -51,6 +57,27 @@ async function poll(): Promise<void> {
       baseLogger.error(
         { module: "subscription-sweep", err: error },
         "Subscription expiry sweep failed; will retry",
+      );
+    }
+  }
+  if (Date.now() - lastDeadlineSweepAt >= DEADLINE_SWEEP_INTERVAL_MS) {
+    lastDeadlineSweepAt = Date.now();
+    try {
+      const result = await deadlineSchedulerService.sweepDueDeadlineJobs();
+      if (
+        result.remindersDispatched > 0 ||
+        result.overdueDetected > 0 ||
+        result.failed > 0
+      ) {
+        baseLogger.info(
+          { module: "deadline-sweep", ...result },
+          "Deadline reminder/overdue sweep complete",
+        );
+      }
+    } catch (error) {
+      baseLogger.error(
+        { module: "deadline-sweep", err: error },
+        "Deadline sweep failed; will retry",
       );
     }
   }
@@ -91,7 +118,7 @@ async function startWorker(): Promise<void> {
         batchSize: env.OUTBOX_RELAY_BATCH_SIZE,
         emailTransport: env.EMAIL_TRANSPORT,
       },
-      "Clario worker started (outbox relay)",
+      "Clario worker started (outbox relay, subscription + deadline sweeps)",
     );
     inFlight = poll().finally(schedule);
   } catch (error) {
