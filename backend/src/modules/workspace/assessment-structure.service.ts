@@ -134,9 +134,19 @@ const DEFAULT_BANDS: GradeScaleBandBody[] = [
 ];
 
 export class AssessmentStructureService {
-  private readonly deps: WorkspaceDependencies;
+  // Narrowed to the two ports actually used so the coordinator
+  // module (F-57/F-58) can construct it from its own dependencies.
+  private readonly deps: Pick<
+    WorkspaceDependencies,
+    "runInTenantTransaction" | "auditWriter"
+  >;
 
-  constructor(options: { dependencies: WorkspaceDependencies }) {
+  constructor(options: {
+    dependencies: Pick<
+      WorkspaceDependencies,
+      "runInTenantTransaction" | "auditWriter"
+    >;
+  }) {
     this.deps = options.dependencies;
   }
 
@@ -244,7 +254,14 @@ export class AssessmentStructureService {
   }
 
   private structureWire(
-    scope: CoordinatorScope,
+    scope: {
+      programmeId: string;
+      programmeName: string;
+      programmeCode: string;
+      academicSessionId: string;
+      academicSessionLabel: string;
+      academicSessionStatus: CoordinatorScope["academicSessionStatus"];
+    },
     row: StructureRow | null,
     effectivelyLocked: boolean,
   ): AssessmentStructureWire {
@@ -452,6 +469,40 @@ export class AssessmentStructureService {
       supervisor_assessment_due_utc:
         row?.supervisor_assessment_due_utc?.toISOString() ?? null,
     };
+  }
+
+  /**
+   * F-57/F-58 full structure for one Programme+Session, read inside
+   * the caller's tenant transaction (the monitoring/consolidation
+   * service has already authorised the coordinator scope, or an
+   * assessment submit hook is consolidating in-transaction).
+   * Unconfigured scopes read the approved defaults, exactly like
+   * the coordinator surface.
+   */
+  async getFullStructure(
+    tx: Tx,
+    scope: {
+      institutionId: string;
+      programmeId: string;
+      programmeName: string;
+      programmeCode: string;
+      academicSessionId: string;
+      academicSessionLabel: string;
+      academicSessionStatus: CoordinatorScope["academicSessionStatus"];
+    },
+  ): Promise<AssessmentStructureWire> {
+    const row = await tx.assessment_structures.findFirst({
+      where: {
+        institution_id: scope.institutionId,
+        programme_id: scope.programmeId,
+        academic_session_id: scope.academicSessionId,
+      },
+      select: STRUCTURE_SELECT,
+    });
+    const locked =
+      (row?.is_locked ?? false) ||
+      (await this.hasSubmittedAssessment(tx, scope));
+    return this.structureWire(scope, row, locked);
   }
 
   /** `GET /coordinator/assessment-structure` (FR-172). */

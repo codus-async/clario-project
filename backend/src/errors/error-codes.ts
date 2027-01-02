@@ -58,6 +58,8 @@ export const ERROR_CODES = {
   DEFENCE_SCHEDULE_STATE_CONFLICT: "DEFENCE_SCHEDULE_STATE_CONFLICT",
   DEFENCE_SCHEDULE_CONFLICT: "DEFENCE_SCHEDULE_CONFLICT",
   ASSESSMENT_STATE_CONFLICT: "ASSESSMENT_STATE_CONFLICT",
+  ASSESSMENT_CONSOLIDATION_INCOMPLETE:
+    "ASSESSMENT_CONSOLIDATION_INCOMPLETE",
 } as const;
 
 export type DocumentedErrorCode =
@@ -214,5 +216,9 @@ export const ERROR_METADATA: Record<
   ASSESSMENT_STATE_CONFLICT: {
     status: 409,
     title: "Assessment State Conflict",
+  },
+  ASSESSMENT_CONSOLIDATION_INCOMPLETE: {
+    status: 409,
+    title: "Assessments Incomplete For Consolidation",
   },
 };

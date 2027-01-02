@@ -532,11 +532,13 @@ describe("supervisor assessment (F-56/F-39)", () => {
        WHERE institution_id = $1`,
       [seed.institutionId],
     );
-    expect(outbox.rows).toHaveLength(1);
-    expect(firstRow(outbox.rows).event_type).toBe(
-      "SUPERVISOR_ASSESSMENT_NOTIFICATION",
+    // Submitted + Step 6 auto-consolidation notifications.
+    expect(outbox.rows).toHaveLength(2);
+    const supervisorEvent = outbox.rows.find(
+      (r) => r.event_type === "SUPERVISOR_ASSESSMENT_NOTIFICATION",
     );
-    const payload = JSON.stringify(firstRow(outbox.rows).payload_jsonb);
+    expect(supervisorEvent).toBeDefined();
+    const payload = JSON.stringify(supervisorEvent?.payload_jsonb);
     expect(payload).not.toContain("26.0000");
     expect(payload).not.toContain(FEEDBACK);
     expect(payload).toContain(`/coordinator/projects/${project.projectId}`);
@@ -835,7 +837,9 @@ describe("supervisor assessment (F-56/F-39)", () => {
        WHERE institution_id = $1 ORDER BY created_at`,
       [seed.institutionId],
     );
+    // Step 6: auto-consolidation notifies coordinators first.
     expect(outbox.rows.map((r) => r.payload_jsonb.action)).toEqual([
+      "CONSOLIDATED",
       "SUBMITTED",
       "REAPPROVAL_REQUIRED",
     ]);

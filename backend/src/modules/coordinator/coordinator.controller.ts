@@ -17,6 +17,7 @@ import type { MilestoneService } from "./milestone.service.js";
 import type { SupervisorAssignmentService } from "./supervisor-assignment.service.js";
 import type { ExaminerAppointmentService } from "./examiner-appointment.service.js";
 import type { DefenceScheduleService } from "./defence-schedule.service.js";
+import type { AssessmentMonitoringService } from "./assessment-monitoring.service.js";
 import type { TopicProposalService } from "./topic-proposal.service.js";
 import type { WorkspaceProgressService } from "./workspace-progress.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
@@ -32,6 +33,10 @@ import type {
   TransferGroupMemberBody,
   UpdateGroupSubmitterBody,
 } from "./schemas/allocation-groups.schemas.js";
+import type {
+  AssessmentMonitoringQuery,
+  AssessmentReminderBody,
+} from "./schemas/assessment-monitoring.schemas.js";
 import type {
   ListCoordinatorTopicProposalsQuery,
   ListTopicProposalsQuery,
@@ -128,6 +133,10 @@ export interface CoordinatorController {
   updateDefenceSchedule: RequestHandler;
   deleteDefenceSchedule: RequestHandler;
   completeDefenceSchedule: RequestHandler;
+  assessmentMonitoring: RequestHandler;
+  consolidatedSheet: RequestHandler;
+  consolidateProject: RequestHandler;
+  assessmentReminder: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
@@ -139,6 +148,7 @@ export function createCoordinatorController(deps: {
   workspaceProgressService: WorkspaceProgressService;
   examinerAppointmentService: ExaminerAppointmentService;
   defenceScheduleService: DefenceScheduleService;
+  assessmentMonitoringService: AssessmentMonitoringService;
 }): CoordinatorController {
   const cohortService = deps.cohortStudentService;
   const allocationService = deps.allocationGroupService;
@@ -148,6 +158,7 @@ export function createCoordinatorController(deps: {
   const workspaceProgressService = deps.workspaceProgressService;
   const examinerService = deps.examinerAppointmentService;
   const defenceService = deps.defenceScheduleService;
+  const monitoringService = deps.assessmentMonitoringService;
 
   const listStudents: RequestHandler = async (req, res) => {
     const scope = requireCoordinatorActor(req);
@@ -689,6 +700,53 @@ export function createCoordinatorController(deps: {
       );
   };
 
+  /** `GET /coordinator/assessments/monitoring` (F-57, FR-199). */
+  const assessmentMonitoring: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const query = getValidatedQuery<AssessmentMonitoringQuery>(req);
+    res
+      .status(200)
+      .json(await monitoringService.monitoring({ ...scope, query }));
+  };
+
+  /** `GET /coordinator/projects/{id}/consolidated-sheet` (F-58). */
+  const consolidatedSheet: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    res.status(200).json(
+      await monitoringService.consolidatedSheet({
+        ...scope,
+        projectId: project_id,
+      }),
+    );
+  };
+
+  /** `POST /coordinator/projects/{id}/consolidate` (FR-202 refresh). */
+  const consolidateProject: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    res.status(200).json(
+      await monitoringService.consolidate({
+        ...scope,
+        projectId: project_id,
+      }),
+    );
+  };
+
+  /** `POST /coordinator/projects/{id}/assessments/reminder` (FR-201). */
+  const assessmentReminder: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const { project_id } = getValidatedParams<ProjectIdParams>(req);
+    const body = getValidatedBody<AssessmentReminderBody>(req);
+    res.status(200).json(
+      await monitoringService.sendReminder({
+        ...scope,
+        projectId: project_id,
+        body,
+      }),
+    );
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -733,5 +791,9 @@ export function createCoordinatorController(deps: {
     updateDefenceSchedule,
     deleteDefenceSchedule,
     completeDefenceSchedule,
+    assessmentMonitoring,
+    consolidatedSheet,
+    consolidateProject,
+    assessmentReminder,
   };
 }

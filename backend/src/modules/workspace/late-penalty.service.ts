@@ -18,6 +18,8 @@ import {
 } from "../coordinator/coordinator-scope.js";
 import type { CoordinatorScope } from "../coordinator/coordinator.types.js";
 import { acquireInstitutionLifecycleLock } from "../institution/institution-capacity.js";
+import { AssessmentStructureService } from "./assessment-structure.service.js";
+import { handleLatePenaltyOverriddenInTransaction } from "./consolidation-engine.js";
 import type { WorkspaceDependencies } from "./document.service.js";
 import {
   deriveOverrideStatus,
@@ -128,9 +130,13 @@ function penaltyNotFound(): AppError {
 
 export class LatePenaltyService {
   private readonly deps: WorkspaceDependencies;
+  private readonly structureService: AssessmentStructureService;
 
   constructor(options: { dependencies: WorkspaceDependencies }) {
     this.deps = options.dependencies;
+    this.structureService = new AssessmentStructureService({
+      dependencies: options.dependencies,
+    });
   }
 
   private assertCoordinatorCommand(command: WorkspaceCommandBase): string {
@@ -471,6 +477,22 @@ export class LatePenaltyService {
           justificationReason: command.body.justification,
           isConfidentialAcademicPayload: true,
         });
+
+        // F-58 (Step 6): an override recalculates a live
+        // consolidation (F-44 post-action); an approved project
+        // flips to re-approval. No-op before consolidation.
+        await handleLatePenaltyOverriddenInTransaction(
+          tx,
+          {
+            actor: command.actor,
+            auditAppend: this.deps.auditWriter.appendAuditRecord,
+            structureService: this.structureService,
+          },
+          {
+            institutionId: command.institutionId,
+            projectId: penalty.project_id,
+          },
+        );
 
         await this.notifyStudents(tx, command, scope, {
           projectId: penalty.project_id,
