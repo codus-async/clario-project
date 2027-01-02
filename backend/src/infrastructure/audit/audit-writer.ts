@@ -129,6 +129,9 @@ export const AUDIT_ACTIONS = {
   LATE_PENALTY_OVERRIDDEN: "LATE_PENALTY_OVERRIDDEN",
   DEADLINE_REMINDER_DISPATCHED: "DEADLINE_REMINDER_DISPATCHED",
   MILESTONE_OVERDUE_DETECTED: "MILESTONE_OVERDUE_DETECTED",
+  // Slice 6 examination/assessment/results (F-46–F-62). Config values
+  // only — never scores or feedback text.
+  ASSESSMENT_STRUCTURE_UPDATED: "ASSESSMENT_STRUCTURE_UPDATED",
 } as const;
 
 export type AuditActionCode =

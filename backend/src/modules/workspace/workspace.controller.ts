@@ -33,6 +33,8 @@ import {
 import type { SubmissionService } from "./submission.service.js";
 import type { SharedDocumentService } from "./shared-document.service.js";
 import type { ExtensionService } from "./extension.service.js";
+import type { AssessmentStructureService } from "./assessment-structure.service.js";
+import { updateAssessmentStructureBodySchema } from "./assessment-structure.schemas.js";
 import type { LatePenaltyService } from "./late-penalty.service.js";
 import {
   coordinatorLatePenaltyParamsSchema,
@@ -144,6 +146,8 @@ export interface WorkspaceController {
   supervisorRecommendation: RequestHandler;
   listCoordinatorExtensions: RequestHandler;
   coordinatorExtensionDecision: RequestHandler;
+  getAssessmentStructure: RequestHandler;
+  updateAssessmentStructure: RequestHandler;
   getLatePenaltyPolicy: RequestHandler;
   updateLatePenaltyPolicy: RequestHandler;
   overrideLatePenalty: RequestHandler;
@@ -216,6 +220,7 @@ export function createWorkspaceController(deps: {
   sharedDocumentService: SharedDocumentService;
   extensionService: ExtensionService;
   latePenaltyService: LatePenaltyService;
+  assessmentStructureService: AssessmentStructureService;
 }): WorkspaceController {
   const downloadDocument: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -582,6 +587,25 @@ export function createWorkspaceController(deps: {
     );
   };
 
+  /** `GET /coordinator/assessment-structure` (FR-172, scope-bound). */
+  const getAssessmentStructure: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    res
+      .status(200)
+      .json(await deps.assessmentStructureService.getStructure(command));
+  };
+
+  /** `PUT /coordinator/assessment-structure` (FR-172 full replacement). */
+  const updateAssessmentStructure: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    res.status(200).json(
+      await deps.assessmentStructureService.updateStructure({
+        ...command,
+        body: parseBody(updateAssessmentStructureBodySchema, req.body),
+      }),
+    );
+  };
+
   /** `GET /coordinator/late-penalty-policy` (FR-148, scope-bound). */
   const getLatePenaltyPolicy: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -633,6 +657,8 @@ export function createWorkspaceController(deps: {
     supervisorRecommendation,
     listCoordinatorExtensions,
     coordinatorExtensionDecision,
+    getAssessmentStructure,
+    updateAssessmentStructure,
     getLatePenaltyPolicy,
     updateLatePenaltyPolicy,
     overrideLatePenalty,

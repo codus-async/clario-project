@@ -22,6 +22,7 @@ import {
   supervisorRouter,
 } from "./modules/coordinator/coordinator.dependencies.js";
 import {
+  coordinatorAssessmentStructureRouter,
   coordinatorExtensionsRouter,
   coordinatorLatePenaltiesRouter,
   documentsRouter,
@@ -74,6 +75,8 @@ export function createApp(): Express {
   app.use("/api/v1/coordinator", coordinatorExtensionsRouter);
   // Slice 5 Step 7 (F-44): coordinator late-penalty policy + override.
   app.use("/api/v1/coordinator", coordinatorLatePenaltiesRouter);
+  // Slice 6 Step 0 (F-51): coordinator assessment structure.
+  app.use("/api/v1/coordinator", coordinatorAssessmentStructureRouter);
   app.use("/api/v1/projects", projectsRouter);
   // Slice 5 Step 3 (F-32/F-35/F-43): formal submissions + version
   // history under the same prefix (PEP-confidential milestones path).

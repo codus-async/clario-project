@@ -221,3 +221,17 @@ export function createCoordinatorLatePenaltiesRouter(
   );
   return router;
 }
+
+/**
+ * Coordinator assessment structure (F-51, Slice 6 Step 0), mounted
+ * at `/api/v1/coordinator`. PEP-confidential prefix; scope comes
+ * from the bound appointment only (BR-03).
+ */
+export function createCoordinatorAssessmentStructureRouter(
+  controller: WorkspaceController,
+): Router {
+  const router: Router = Router();
+  router.get("/assessment-structure", controller.getAssessmentStructure);
+  router.put("/assessment-structure", controller.updateAssessmentStructure);
+  return router;
+}
