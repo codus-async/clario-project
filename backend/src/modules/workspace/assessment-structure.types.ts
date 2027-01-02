@@ -51,3 +51,21 @@ export interface UpdateAssessmentStructureCommand
   extends WorkspaceCommandBase {
   body: UpdateAssessmentStructureBody;
 }
+
+/**
+ * F-50 examiner-facing rubric subset (FR-170 item 4, BR-17):
+ * document + defence criteria only — supervisor criteria/maxima,
+ * consolidation/rounding internals and the supervisor due date
+ * never serialise to an examiner.
+ */
+export interface ExaminerAssessmentStructureWire {
+  is_configured: boolean;
+  is_locked: boolean;
+  total_max_marks: string;
+  examiner_document_max_marks: string;
+  examiner_defence_max_marks: string;
+  pass_mark_threshold: string;
+  examiner_document_criteria: AssessmentCriterionBody[];
+  examiner_defence_criteria: AssessmentCriterionBody[];
+  grade_scale_bands: GradeScaleBandBody[];
+}

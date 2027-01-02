@@ -1,10 +1,20 @@
 import { z } from "zod";
 
 import {
+  AcademicOutcome,
+  AcademicSessionStatus,
   AssessmentSubmissionStatus,
   DefenceScheduleStatus,
   ExaminerAppointmentStatus,
+  ProjectLifecycleStatus,
+  ProjectType,
 } from "../enums/contracts.js";
+import {
+  ASSESSMENT_MAX_CRITERIA_PER_COMPONENT,
+  ASSESSMENT_MAX_GRADE_BANDS,
+  assessmentMarksSchema,
+} from "./assessment-structure.js";
+import { allowedFileExtensionSchema } from "./files.js";
 import { isoDateTimeUtcSchema } from "./scalars.js";
 
 /**
@@ -144,4 +154,165 @@ export const defenceScheduleListDtoSchema = z.strictObject({
 });
 export type DefenceScheduleListDto = z.infer<
   typeof defenceScheduleListDtoSchema
+>;
+
+/**
+ * Slice 6 Step 3 examiner material access contracts (F-50,
+ * FR-169–FR-171, BR-17 blindness, decision 12). The list/package
+ * serializers are pinned by these strict DTOs: no supervisor or
+ * co-examiner scores, no late penalty, no supervisory
+ * feedback/discussions, no intermediate milestone material and no
+ * supervisor rubric ever serialise here — before or after the
+ * examiner submits (FR-171/BR-17 are stricter than the plan's
+ * pre-submit wording). The only document exposed is the approved
+ * final version (FR-107 examination document), downloaded through
+ * the F-77 document route.
+ */
+export const examinerProjectTypeSchema = z.enum(ProjectType);
+export const examinerProjectLifecycleStatusSchema = z.enum(
+  ProjectLifecycleStatus,
+);
+export const examinerAcademicSessionStatusSchema = z.enum(
+  AcademicSessionStatus,
+);
+
+export const examinerStudentDtoSchema = z.strictObject({
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  full_name: z.string().min(1),
+  matriculation_number: z.string().min(1),
+  is_designated_submitter: z.boolean(),
+});
+export type ExaminerStudentDto = z.infer<typeof examinerStudentDtoSchema>;
+
+export const examinerProjectSummaryDtoSchema = z.strictObject({
+  appointment_id: z.uuid(),
+  project_id: z.uuid(),
+  project_type: examinerProjectTypeSchema,
+  approved_topic_title: z.string().min(1).max(300).nullable(),
+  programme_id: z.uuid(),
+  programme_name: z.string().min(1),
+  programme_code: z.string().min(1),
+  academic_session_id: z.uuid(),
+  academic_session_label: z.string().min(1),
+  academic_session_status: examinerAcademicSessionStatusSchema,
+  lifecycle_status: examinerProjectLifecycleStatusSchema,
+  group_id: z.uuid().nullable(),
+  group_code: z.string().min(1).nullable(),
+  students: z.array(examinerStudentDtoSchema),
+  defence_schedule: defenceScheduleDtoSchema.nullable(),
+  /** The examiner's OWN assessment status only (BR-17). */
+  assessment_status: examinerAssessmentStatusSchema,
+  appointed_at: isoDateTimeUtcSchema,
+  /** True once the approved final version exists (FR-107). */
+  final_document_available: z.boolean(),
+});
+export type ExaminerProjectSummaryDto = z.infer<
+  typeof examinerProjectSummaryDtoSchema
+>;
+
+export const examinerProjectListDtoSchema = z.strictObject({
+  items: z.array(examinerProjectSummaryDtoSchema),
+  next_cursor: z.uuid().nullable(),
+  has_more: z.boolean(),
+  limit: z.number().int().min(1),
+  total_assigned_projects: z.number().int().min(0),
+});
+export type ExaminerProjectListDto = z.infer<
+  typeof examinerProjectListDtoSchema
+>;
+
+export const examinationFinalDocumentDtoSchema = z.strictObject({
+  submission_version_id: z.uuid(),
+  storage_object_id: z.uuid(),
+  version_number: z.number().int().min(1),
+  file_name: z.string().min(1),
+  validated_extension: allowedFileExtensionSchema,
+  validated_mime_type: z.string().min(1),
+  file_size_bytes: z.number().int().min(0),
+  server_receipt_at: isoDateTimeUtcSchema,
+  approved_at: isoDateTimeUtcSchema.nullable(),
+  download_path: z.string().min(1),
+});
+export type ExaminationFinalDocumentDto = z.infer<
+  typeof examinationFinalDocumentDtoSchema
+>;
+
+export const examinerCriterionDtoSchema = z.strictObject({
+  criterion_id: z.string().min(1).max(64),
+  title: z.string().min(1).max(150),
+  description: z.string().min(1).max(2_000).nullable(),
+  max_marks: assessmentMarksSchema,
+  sequence_order: z
+    .number()
+    .int()
+    .min(1)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+});
+export type ExaminerCriterionDto = z.infer<typeof examinerCriterionDtoSchema>;
+
+export const examinerGradeBandDtoSchema = z.strictObject({
+  letter_grade: z.string().min(1).max(5),
+  min_score: assessmentMarksSchema,
+  max_score: assessmentMarksSchema,
+  outcome: z.enum(AcademicOutcome),
+});
+export type ExaminerGradeBandDto = z.infer<typeof examinerGradeBandDtoSchema>;
+
+/**
+ * Examiner-facing rubric subset (FR-170 item 4): document + defence
+ * criteria only. Supervisor criteria/maxima, consolidation and
+ * rounding internals are deliberately absent (BR-17).
+ */
+export const examinerAssessmentStructureDtoSchema = z.strictObject({
+  is_configured: z.boolean(),
+  is_locked: z.boolean(),
+  total_max_marks: assessmentMarksSchema,
+  examiner_document_max_marks: assessmentMarksSchema,
+  examiner_defence_max_marks: assessmentMarksSchema,
+  pass_mark_threshold: assessmentMarksSchema,
+  examiner_document_criteria: z
+    .array(examinerCriterionDtoSchema)
+    .min(1)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+  examiner_defence_criteria: z
+    .array(examinerCriterionDtoSchema)
+    .min(1)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+  grade_scale_bands: z
+    .array(examinerGradeBandDtoSchema)
+    .min(1)
+    .max(ASSESSMENT_MAX_GRADE_BANDS),
+});
+export type ExaminerAssessmentStructureDto = z.infer<
+  typeof examinerAssessmentStructureDtoSchema
+>;
+
+export const examinationPackageDtoSchema = z.strictObject({
+  appointment_id: z.uuid(),
+  project_id: z.uuid(),
+  project_type: examinerProjectTypeSchema,
+  approved_topic_title: z.string().min(1).max(300).nullable(),
+  /** Approved proposal problem statement/abstract (FR-170 item 1). */
+  abstract: z.string().min(1).nullable(),
+  programme_id: z.uuid(),
+  programme_name: z.string().min(1),
+  programme_code: z.string().min(1),
+  academic_session_id: z.uuid(),
+  academic_session_label: z.string().min(1),
+  academic_session_status: examinerAcademicSessionStatusSchema,
+  lifecycle_status: examinerProjectLifecycleStatusSchema,
+  group_id: z.uuid().nullable(),
+  group_code: z.string().min(1).nullable(),
+  students: z.array(examinerStudentDtoSchema),
+  /** Null until the final version is approved (FR-107). */
+  final_document: examinationFinalDocumentDtoSchema.nullable(),
+  defence_schedule: defenceScheduleDtoSchema.nullable(),
+  assessment_structure: examinerAssessmentStructureDtoSchema,
+  /** The examiner's OWN assessment status only (BR-17). */
+  assessment_status: examinerAssessmentStatusSchema,
+  appointed_at: isoDateTimeUtcSchema,
+});
+export type ExaminationPackageDto = z.infer<
+  typeof examinationPackageDtoSchema
 >;
