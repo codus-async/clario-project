@@ -92,7 +92,8 @@ export function createApp(): Express {
   app.use("/api/v1/documents", documentsRouter);
   // Slice 5 Step 5 (F-37): shared group documents, PEP-confidential.
   app.use("/api/v1/groups", groupSharedDocumentsRouter);
-  // Slice 6 Step 3 (F-50): examiner assigned projects + package,
+  // Slice 6 Steps 3–4 (F-50, F-52–F-55): examiner assigned
+  // projects + package + own assessment draft/submit,
   // PEP-confidential prefix (IA/PA denied), ACTIVE-appointment only.
   app.use("/api/v1/examiner", examinerMaterialRouter);
 

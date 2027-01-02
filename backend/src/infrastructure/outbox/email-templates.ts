@@ -32,6 +32,7 @@ import {
   EXAMINER_APPOINTMENT_NOTIFICATION_EVENT,
   EXAMINER_REMOVAL_NOTIFICATION_EVENT,
   DEFENCE_SCHEDULE_NOTIFICATION_EVENT,
+  EXAMINER_ASSESSMENT_NOTIFICATION_EVENT,
 } from "./outbox-events.js";
 
 /**
@@ -304,6 +305,13 @@ const examinerNotificationPayloadSchema = z.object({
   project_id: z.uuid(),
 });
 
+/** F-55 examiner assessment payload (FR-188/FR-190): no scores/feedback. */
+const examinerAssessmentNotificationPayloadSchema = z.object({
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+  action: z.enum(["SUBMITTED", "EDITED", "REAPPROVAL_REQUIRED"]),
+});
+
 /** F-49 defence schedule payload (FR-168): date/time/venue, no instructions. */
 const defenceScheduleNotificationPayloadSchema = z.object({
   ...slice4NotificationBase,
@@ -393,6 +401,8 @@ export class EmailTemplateRenderer {
         return this.renderExaminerRemovalNotification(event);
       case DEFENCE_SCHEDULE_NOTIFICATION_EVENT:
         return this.renderDefenceScheduleNotification(event);
+      case EXAMINER_ASSESSMENT_NOTIFICATION_EVENT:
+        return this.renderExaminerAssessmentNotification(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -1183,5 +1193,33 @@ export class EmailTemplateRenderer {
       `Date: ${payload.defence_date}. Time: ${when}. Venue: ${payload.venue_location}.`,
       "Sign in to Clario to see the defence schedule and any instructions.",
     ]);
+  }
+
+  private renderExaminerAssessmentNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      examinerAssessmentNotificationPayloadSchema,
+      event,
+    );
+    const headline = {
+      SUBMITTED:
+        "An examiner has submitted their assessment for a project in your programme.",
+      EDITED:
+        "An examiner has edited their submitted assessment for a project in your programme.",
+      REAPPROVAL_REQUIRED:
+        "An examiner edited a submitted assessment after result approval; the project now requires coordinator re-approval before publication.",
+    }[payload.action];
+    return this.slice4Message(
+      event,
+      payload,
+      payload.action === "REAPPROVAL_REQUIRED"
+        ? "[Clario] Examiner assessment edited — re-approval required"
+        : "[Clario] Examiner assessment submitted",
+      [
+        headline,
+        "Sign in to Clario to review assessment completion for the project.",
+      ],
+    );
   }
 }

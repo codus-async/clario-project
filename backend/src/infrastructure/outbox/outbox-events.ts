@@ -167,3 +167,12 @@ export const EXAMINER_REMOVAL_NOTIFICATION_EVENT =
  */
 export const DEFENCE_SCHEDULE_NOTIFICATION_EVENT =
   "DEFENCE_SCHEDULE_NOTIFICATION";
+
+/**
+ * Examiner assessment submitted/edited (F-55, FR-188/FR-190): notify
+ * coordinators of scope, summary + deep link only — never scores,
+ * feedback or edit reason (FR-248, BR-17). `action` distinguishes a
+ * first submission from a post-approval edit needing re-approval.
+ */
+export const EXAMINER_ASSESSMENT_NOTIFICATION_EVENT =
+  "EXAMINER_ASSESSMENT_NOTIFICATION";

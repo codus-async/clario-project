@@ -244,7 +244,8 @@ export function createCoordinatorAssessmentStructureRouter(
  * Slice 4 Step 0), so IA/PA are denied before any handler; the
  * service re-checks the ACTIVE appointment on every request
  * (SEC-13) and the package serializer is blindness-pinned (BR-17).
- * Read-only: no mutation route exists (FR-171).
+ * Step 4 adds the examiner's own assessment draft/submit
+ * (F-52–F-55) on the same prefix; no other mutation exists.
  */
 export function createExaminerMaterialRouter(
   controller: WorkspaceController,
@@ -259,6 +260,16 @@ export function createExaminerMaterialRouter(
     "/projects/:project_id/package",
     createParamsValidator(examinerProjectParamsSchema),
     controller.getExaminationPackage,
+  );
+  router.put(
+    "/projects/:project_id/assessment/draft",
+    createParamsValidator(examinerProjectParamsSchema),
+    controller.saveExaminerAssessmentDraft,
+  );
+  router.post(
+    "/projects/:project_id/assessment/submit",
+    createParamsValidator(examinerProjectParamsSchema),
+    controller.submitExaminerAssessment,
   );
   return router;
 }
