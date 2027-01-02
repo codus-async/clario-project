@@ -68,6 +68,12 @@ export interface SubmitSubmissionCommand extends WorkspaceCommandBase {
   /** Mandatory client idempotency token (DAT-05, decision 4). */
   idempotencyToken: string;
   body: SubmitSubmissionBody;
+  /** F-37 promotion provenance (IDs only; audited, BR-11). */
+  promotedFrom?: {
+    sharedDocumentId: string;
+    sharedDocumentRevisionId: string;
+    sharedDocumentRevisionNumber: number;
+  };
 }
 
 export interface ListSubmissionVersionsCommand extends WorkspaceCommandBase {

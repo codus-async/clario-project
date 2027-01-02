@@ -6,6 +6,9 @@ import {
 } from "../../middleware/request-validation.js";
 import { createDocumentUploadMiddleware } from "../../infrastructure/storage/document-upload.js";
 import {
+  groupDocumentParamsSchema,
+  groupParamsSchema,
+  listSharedDocumentsQuerySchema,
   listDiscussionsQuerySchema,
   listSubmissionVersionsQuerySchema,
   projectMilestoneParamsSchema,
@@ -78,6 +81,59 @@ export function createProjectSubmissionsRouter(
     createParamsValidator(projectSubmissionParamsSchema),
     createDocumentUploadMiddleware({ optionalFile: true }),
     controller.postDiscussion,
+  );
+  return router;
+}
+
+/**
+ * Shared group document routes (F-37, Step 5), mounted at
+ * `/api/v1/groups`. The prefix is PEP-confidential (Step 0), so IA/PA
+ * are denied before any handler; the service re-checks group
+ * membership / supervisor relationship / coordinator metadata-only on
+ * every request. Downloads reuse the Step 0 document route. No hard
+ * delete route exists (decision 13).
+ */
+export function createGroupSharedDocumentsRouter(
+  controller: WorkspaceController,
+): Router {
+  const router: Router = Router();
+  router.get(
+    "/:group_id/shared-documents",
+    createParamsValidator(groupParamsSchema),
+    createQueryValidator(listSharedDocumentsQuerySchema),
+    controller.listSharedDocuments,
+  );
+  router.post(
+    "/:group_id/shared-documents",
+    createParamsValidator(groupParamsSchema),
+    createDocumentUploadMiddleware(),
+    controller.createSharedDocument,
+  );
+  router.get(
+    "/:group_id/shared-documents/:document_id",
+    createParamsValidator(groupDocumentParamsSchema),
+    controller.getSharedDocument,
+  );
+  router.post(
+    "/:group_id/shared-documents/:document_id/revisions",
+    createParamsValidator(groupDocumentParamsSchema),
+    createDocumentUploadMiddleware(),
+    controller.reviseSharedDocument,
+  );
+  router.patch(
+    "/:group_id/shared-documents/:document_id",
+    createParamsValidator(groupDocumentParamsSchema),
+    controller.patchSharedDocument,
+  );
+  router.post(
+    "/:group_id/shared-documents/:document_id/archive",
+    createParamsValidator(groupDocumentParamsSchema),
+    controller.archiveSharedDocument,
+  );
+  router.post(
+    "/:group_id/shared-documents/:document_id/promote",
+    createParamsValidator(groupDocumentParamsSchema),
+    controller.promoteSharedDocument,
   );
   return router;
 }

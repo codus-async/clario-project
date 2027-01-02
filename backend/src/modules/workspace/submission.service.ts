@@ -650,6 +650,16 @@ export class SubmissionService {
                 progress_state:
                   ProjectMilestoneState.SUBMITTED_AWAITING_REVIEW,
                 is_late: lateness.isLate,
+                ...(command.promotedFrom !== undefined
+                  ? {
+                      promoted_from_shared_document_id:
+                        command.promotedFrom.sharedDocumentId,
+                      promoted_from_shared_document_revision_id:
+                        command.promotedFrom.sharedDocumentRevisionId,
+                      promoted_from_shared_document_revision_number:
+                        command.promotedFrom.sharedDocumentRevisionNumber,
+                    }
+                  : {}),
                 late_duration_minutes: lateness.lateDurationMinutes,
                 late_duration_days_ceil: lateness.lateDurationDaysCeil,
               },

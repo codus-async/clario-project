@@ -22,6 +22,7 @@ import {
   SUBMISSION_RECEIVED_NOTIFICATION_EVENT,
   SUBMISSION_REVIEW_DECISION_NOTIFICATION_EVENT,
   DISCUSSION_ENTRY_NOTIFICATION_EVENT,
+  SHARED_DOCUMENT_NOTIFICATION_EVENT,
   EXTENSION_REQUESTED_NOTIFICATION_EVENT,
   EXTENSION_RECOMMENDATION_NOTIFICATION_EVENT,
   EXTENSION_DECISION_NOTIFICATION_EVENT,
@@ -253,6 +254,14 @@ const discussionEntryNotificationPayloadSchema = z.object({
   entry_type: z.enum(["FORMAL_REVIEW_FEEDBACK", "DISCUSSION_COMMENT"]),
 });
 
+const sharedDocumentNotificationPayloadSchema = z.object({
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+  group_code: z.string().min(1).max(100),
+  action: z.enum(["CREATED", "REVISED"]),
+  revision_number: z.number().int().positive(),
+});
+
 const extensionRequestedNotificationPayloadSchema = z.object({
   ...slice5ProjectBase,
   requested_new_deadline_utc: z.iso.datetime(),
@@ -341,6 +350,8 @@ export class EmailTemplateRenderer {
         return this.renderSubmissionReviewDecisionNotification(event);
       case DISCUSSION_ENTRY_NOTIFICATION_EVENT:
         return this.renderDiscussionEntryNotification(event);
+      case SHARED_DOCUMENT_NOTIFICATION_EVENT:
+        return this.renderSharedDocumentNotification(event);
       case EXTENSION_REQUESTED_NOTIFICATION_EVENT:
         return this.renderExtensionRequestedNotification(event);
       case EXTENSION_RECOMMENDATION_NOTIFICATION_EVENT:
@@ -948,6 +959,24 @@ export class EmailTemplateRenderer {
       [
         `A new ${payload.entry_type === "FORMAL_REVIEW_FEEDBACK" ? "formal feedback entry" : "discussion comment"} was posted on "${payload.milestone_title}".`,
         "Sign in to Clario to read it; content is not included in email.",
+      ],
+    );
+  }
+
+  private renderSharedDocumentNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      sharedDocumentNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      `[Clario] Shared document ${payload.action === "CREATED" ? "uploaded" : "revised"} — ${payload.group_code}`,
+      [
+        `A shared working document in group ${payload.group_code} was ${payload.action === "CREATED" ? "uploaded" : "revised"} (revision ${String(payload.revision_number)}). This is a working draft, not a formal submission.`,
+        "Sign in to Clario to view it; document content is not included in email.",
       ],
     );
   }

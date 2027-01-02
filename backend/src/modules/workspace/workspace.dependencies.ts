@@ -14,10 +14,12 @@ import {
   type WorkspaceDependencies,
 } from "./document.service.js";
 import { ReviewService } from "./review.service.js";
+import { SharedDocumentService } from "./shared-document.service.js";
 import { SubmissionService } from "./submission.service.js";
 import { createWorkspaceController } from "./workspace.controller.js";
 import {
   createDocumentsRouter,
+  createGroupSharedDocumentsRouter,
   createProjectSubmissionsRouter,
 } from "./workspace.routes.js";
 
@@ -91,12 +93,21 @@ export const reviewService = new ReviewService({
   documentService,
 });
 
+export const sharedDocumentService = new SharedDocumentService({
+  dependencies: workspaceDependencies,
+  documentService,
+  submissionService,
+});
+
 const workspaceController = createWorkspaceController({
   documentService,
   submissionService,
   reviewService,
+  sharedDocumentService,
 });
 
 export const documentsRouter = createDocumentsRouter(workspaceController);
 export const projectSubmissionsRouter =
   createProjectSubmissionsRouter(workspaceController);
+export const groupSharedDocumentsRouter =
+  createGroupSharedDocumentsRouter(workspaceController);

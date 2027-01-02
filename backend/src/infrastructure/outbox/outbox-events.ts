@@ -119,6 +119,10 @@ export const SUBMISSION_REVIEW_DECISION_NOTIFICATION_EVENT =
 export const DISCUSSION_ENTRY_NOTIFICATION_EVENT =
   "DISCUSSION_ENTRY_NOTIFICATION";
 
+/** Shared document uploaded/revised: notify other group members (F-37). */
+export const SHARED_DOCUMENT_NOTIFICATION_EVENT =
+  "SHARED_DOCUMENT_NOTIFICATION";
+
 /** Extension requested: notify assigned supervisor (FR-141). */
 export const EXTENSION_REQUESTED_NOTIFICATION_EVENT =
   "EXTENSION_REQUESTED_NOTIFICATION";
