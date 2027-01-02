@@ -132,6 +132,9 @@ export const AUDIT_ACTIONS = {
   // Slice 6 examination/assessment/results (F-46–F-62). Config values
   // only — never scores or feedback text.
   ASSESSMENT_STRUCTURE_UPDATED: "ASSESSMENT_STRUCTURE_UPDATED",
+  EXAMINATION_PANEL_CREATED: "EXAMINATION_PANEL_CREATED",
+  EXAMINER_APPOINTED: "EXAMINER_APPOINTED",
+  EXAMINER_REMOVED: "EXAMINER_REMOVED",
 } as const;
 
 export type AuditActionCode =

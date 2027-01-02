@@ -29,6 +29,8 @@ import {
   DEADLINE_REMINDER_NOTIFICATION_EVENT,
   OVERDUE_ALERT_NOTIFICATION_EVENT,
   LATE_PENALTY_OVERRIDE_NOTIFICATION_EVENT,
+  EXAMINER_APPOINTMENT_NOTIFICATION_EVENT,
+  EXAMINER_REMOVAL_NOTIFICATION_EVENT,
 } from "./outbox-events.js";
 
 /**
@@ -295,6 +297,12 @@ const latePenaltyOverrideNotificationPayloadSchema = z.object({
   ...slice5ProjectBase,
 });
 
+/** Slice 6 examination payloads: summary + deep link only (BR-17). */
+const examinerNotificationPayloadSchema = z.object({
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+});
+
 export interface EmailTemplateRendererOptions {
   cipher: PayloadCipher;
   /** Public base URL of the web client, for deep links (no trailing slash). */
@@ -364,6 +372,10 @@ export class EmailTemplateRenderer {
         return this.renderOverdueAlertNotification(event);
       case LATE_PENALTY_OVERRIDE_NOTIFICATION_EVENT:
         return this.renderLatePenaltyOverrideNotification(event);
+      case EXAMINER_APPOINTMENT_NOTIFICATION_EVENT:
+        return this.renderExaminerAppointmentNotification(event);
+      case EXAMINER_REMOVAL_NOTIFICATION_EVENT:
+        return this.renderExaminerRemovalNotification(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -1089,6 +1101,42 @@ export class EmailTemplateRenderer {
       [
         `The late penalty for "${payload.milestone_title}" has been reviewed and updated by the coordinator.`,
         "Sign in to Clario to see the effective penalty.",
+      ],
+    );
+  }
+
+  private renderExaminerAppointmentNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      examinerNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      "[Clario] Examiner appointment",
+      [
+        "You have been appointed as an examiner for a final-year project.",
+        "Sign in to Clario to see your assigned examination work.",
+      ],
+    );
+  }
+
+  private renderExaminerRemovalNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      examinerNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      "[Clario] Examiner appointment removed",
+      [
+        "Your examiner appointment for a final-year project has been removed by the coordinator.",
+        "Sign in to Clario to see your current assigned examination work.",
       ],
     );
   }

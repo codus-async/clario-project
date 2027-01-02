@@ -53,6 +53,8 @@ export const ERROR_CODES = {
   // Slice 6 examination/assessment/results state conflicts (F-46–F-62):
   // the structure is immutable once an assessment is submitted (FR-177).
   ASSESSMENT_STRUCTURE_LOCKED: "ASSESSMENT_STRUCTURE_LOCKED",
+  EXAMINER_APPOINTMENT_STATE_CONFLICT:
+    "EXAMINER_APPOINTMENT_STATE_CONFLICT",
 } as const;
 
 export type DocumentedErrorCode =
@@ -193,5 +195,9 @@ export const ERROR_METADATA: Record<
   ASSESSMENT_STRUCTURE_LOCKED: {
     status: 409,
     title: "Assessment Structure Locked",
+  },
+  EXAMINER_APPOINTMENT_STATE_CONFLICT: {
+    status: 409,
+    title: "Examiner Appointment State Conflict",
   },
 };
