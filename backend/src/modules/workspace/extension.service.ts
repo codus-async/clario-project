@@ -1,6 +1,5 @@
 import {
   AcademicSessionStatus,
-  DEADLINE_REMINDER_THRESHOLDS_HOURS,
   DocumentCategory,
   ExtensionRequestStatus,
   ProjectLifecycleStatus,
@@ -27,6 +26,7 @@ import type {
   CoordinatorScope,
   ProjectAccess,
 } from "../coordinator/coordinator.types.js";
+import { rescheduleDeadlineJobs } from "../coordinator/deadline-jobs.js";
 import { deriveIsOverdue } from "../coordinator/milestone-state.js";
 import {
   assertProjectRelationship,
@@ -925,7 +925,8 @@ export class ExtensionService {
               updated_at: now,
             },
           });
-          await this.rescheduleDeadlineJobs(tx, command, {
+          await rescheduleDeadlineJobs(tx, {
+            institutionId: command.institutionId,
             projectId: row.project_id,
             milestoneId: row.milestone_id,
             deadline: approvedDeadline,
@@ -978,71 +979,6 @@ export class ExtensionService {
         });
       },
     );
-  }
-
-  /**
-   * Step 8 hook (FR-143/F-79/F-80): supersede pending jobs for the
-   * old deadline and materialise reminder (7d/3d/24h, decision 18)
-   * + overdue-detection rows for the new one. Past triggers are not
-   * scheduled — the worker's catch-up owns thresholds that pass
-   * while it is down, not ones already past at approval.
-   */
-  private async rescheduleDeadlineJobs(
-    tx: Tx,
-    command: WorkspaceCommandBase,
-    input: {
-      projectId: string;
-      milestoneId: string;
-      deadline: Date;
-      now: Date;
-    },
-  ): Promise<void> {
-    await tx.scheduled_deadline_jobs.updateMany({
-      where: {
-        institution_id: command.institutionId,
-        project_id: input.projectId,
-        milestone_id: input.milestoneId,
-        status: "SCHEDULED",
-      },
-      data: { status: "SUPERSEDED_BY_EXTENSION" },
-    });
-    const jobs = [
-      ...DEADLINE_REMINDER_THRESHOLDS_HOURS.map((hours) => ({
-        // DB check: REMINDER_7D / REMINDER_3D / REMINDER_24H.
-        jobType:
-          hours === 168
-            ? "REMINDER_7D"
-            : hours === 72
-              ? "REMINDER_3D"
-              : "REMINDER_24H",
-        trigger: new Date(input.deadline.getTime() - hours * 3_600_000),
-      })),
-      { jobType: "OVERDUE_DETECTION", trigger: input.deadline },
-    ].filter((job) => job.trigger.getTime() > input.now.getTime());
-    if (jobs.length === 0) return;
-    await tx.scheduled_deadline_jobs.createMany({
-      data: jobs.map((job) => ({
-        institution_id: command.institutionId,
-        project_id: input.projectId,
-        milestone_id: input.milestoneId,
-        effective_deadline_utc: input.deadline,
-        job_type: job.jobType,
-        scheduled_trigger_utc: job.trigger,
-        status: "SCHEDULED",
-      })),
-      skipDuplicates: true,
-    });
-    // A re-approved identical deadline reactivates its superseded rows.
-    await tx.scheduled_deadline_jobs.updateMany({
-      where: {
-        institution_id: command.institutionId,
-        project_id: input.projectId,
-        milestone_id: input.milestoneId,
-        effective_deadline_utc: input.deadline,
-        status: "SUPERSEDED_BY_EXTENSION",
-      },
-      data: { status: "SCHEDULED" },
-    });
   }
 
   private async loadExtension(

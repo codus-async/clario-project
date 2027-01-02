@@ -20,6 +20,10 @@ import { MILESTONE_DEADLINE_NOTIFICATION_EVENT } from "../../infrastructure/outb
 import { acquireInstitutionLifecycleLock } from "../institution/institution-capacity.js";
 import { appendCoordinatorAudit } from "./coordinator-audit.js";
 import {
+  materialiseDeadlineJobs,
+  rescheduleDeadlineJobs,
+} from "./deadline-jobs.js";
+import {
   assertCoordinatorCommand,
   assertCoordinatorScopeWritable,
   loadCoordinatorScope,
@@ -572,6 +576,27 @@ export class MilestoneService {
           now,
         });
 
+        // F-79 (FR-272/FR-274): schedule reminder/overdue jobs for
+        // every state of the new milestone (future triggers only;
+        // the sweep reconciles anything missed).
+        const createdStates = await tx.project_milestone_states.findMany({
+          where: {
+            institution_id: scope.institutionId,
+            milestone_id: created.id,
+          },
+          select: { project_id: true },
+        });
+        for (const state of createdStates) {
+          await materialiseDeadlineJobs(tx, {
+            institutionId: scope.institutionId,
+            projectId: state.project_id,
+            milestoneId: created.id,
+            deadline: created.programme_deadline_utc,
+            now,
+            includePastTriggers: false,
+          });
+        }
+
         await appendCoordinatorAudit(
           this.deps.auditWriter.appendAuditRecord,
           tx,
@@ -767,6 +792,14 @@ export class MilestoneService {
                 }),
                 updated_at: now,
               },
+            });
+            // F-79 (FR-274): pending jobs follow the moved deadline.
+            await rescheduleDeadlineJobs(tx, {
+              institutionId: scope.institutionId,
+              projectId: state.project_id,
+              milestoneId: existing.id,
+              deadline: next.programme_deadline_utc,
+              now,
             });
             statesDeadlineUpdated += 1;
           }
