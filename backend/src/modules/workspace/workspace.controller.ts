@@ -4,9 +4,33 @@ import { z } from "zod";
 
 import { AppError } from "../../errors/app-error.js";
 import { ERROR_CODES } from "../../errors/error-codes.js";
-import { getValidatedParams } from "../../middleware/request-validation.js";
+import {
+  getValidatedParams,
+  getValidatedQuery,
+} from "../../middleware/request-validation.js";
+import type { ReviewService } from "./review.service.js";
+import {
+  listDiscussionsQuerySchema,
+  postDiscussionBodySchema,
+  projectSubmissionParamsSchema,
+  reviewSubmissionBodySchema,
+  type ListDiscussionsQuery,
+  type ProjectSubmissionParams,
+} from "./review.schemas.js";
+import {
+  removeUploadedTempFile,
+  requireUploadedFile,
+} from "../../infrastructure/storage/document-upload.js";
 import { requireCoordinatorActor } from "../coordinator/coordinator-scope.js";
 import type { DocumentService } from "./document.service.js";
+import {
+  listSubmissionVersionsQuerySchema,
+  projectMilestoneParamsSchema,
+  submitSubmissionBodySchema,
+  type ListSubmissionVersionsQuery,
+  type ProjectMilestoneParams,
+} from "./submission.schemas.js";
+import type { SubmissionService } from "./submission.service.js";
 import type { WorkspaceCommandBase } from "./workspace.types.js";
 
 export const storageObjectIdParamsSchema = z
@@ -48,12 +72,86 @@ function requireWorkspaceActor(req: Request): WorkspaceCommandBase {
   };
 }
 
+export {
+  listDiscussionsQuerySchema,
+  listSubmissionVersionsQuerySchema,
+  projectMilestoneParamsSchema,
+  projectSubmissionParamsSchema,
+};
+
 export interface WorkspaceController {
   downloadDocument: RequestHandler;
+  submitSubmission: RequestHandler;
+  listSubmissionVersions: RequestHandler;
+  reviewSubmission: RequestHandler;
+  listDiscussions: RequestHandler;
+  postDiscussion: RequestHandler;
+}
+
+/** Mandatory idempotency token (DAT-05): either documented header name. */
+function requireIdempotencyToken(req: Request): string {
+  const primary = req.headers["idempotency-key"];
+  const alternate = req.headers["x-idempotency-key"];
+  const token = typeof primary === "string" ? primary : alternate;
+  if (typeof token !== "string" || token.trim() === "") {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      "An Idempotency-Key header is required for this upload (DAT-05).",
+      [{ field: "idempotency_token", message: "Idempotency-Key is required." }],
+    );
+  }
+  if (
+    typeof primary === "string" &&
+    typeof alternate === "string" &&
+    primary !== alternate
+  ) {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      "Conflicting idempotency headers were supplied.",
+      [{ field: "idempotency_token", message: "Conflicting idempotency headers." }],
+    );
+  }
+  return token;
+}
+
+function parseBody<T>(
+  schema: {
+    safeParse: (input: unknown) =>
+      | { success: true; data: T }
+      | {
+          success: false;
+          error: {
+            issues: readonly {
+              code: string;
+              path: readonly PropertyKey[];
+              message: string;
+            }[];
+          };
+        };
+  },
+  rawBody: unknown,
+): T {
+  const parsed = schema.safeParse(rawBody ?? {});
+  if (!parsed.success) {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      "One or more request fields are invalid.",
+      parsed.error.issues.map((issue) => ({
+        field: issue.path.map(String).join(".") || "body",
+        message:
+          issue.code === "unrecognized_keys"
+            ? "Unknown field."
+            : issue.message,
+      })),
+    );
+  }
+  return parsed.data;
 }
 
 export function createWorkspaceController(deps: {
   documentService: DocumentService;
+  submissionService: SubmissionService;
+  reviewService: ReviewService;
 }): WorkspaceController {
   const downloadDocument: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -88,5 +186,145 @@ export function createWorkspaceController(deps: {
     stream.pipe(res);
   };
 
-  return { downloadDocument };
+  /**
+   * `POST /projects/{project_id}/milestones/{milestone_id}/submissions`
+   * (F-32/F-35): multipart file + optional notes/revision summary,
+   * mandatory Idempotency-Key. Temp file always cleaned up.
+   */
+  const submitSubmission: RequestHandler = async (req, res) => {
+    const file = req.file;
+    try {
+      const command = requireWorkspaceActor(req);
+      const { project_id, milestone_id } =
+        getValidatedParams<ProjectMilestoneParams>(req);
+      const uploaded = requireUploadedFile(req);
+      const parsedBody = submitSubmissionBodySchema.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        throw new AppError(
+          ERROR_CODES.VALIDATION_ERROR,
+          "One or more request fields are invalid.",
+          parsedBody.error.issues.map((issue) => ({
+            field: issue.path.map(String).join(".") || "body",
+            message:
+              issue.code === "unrecognized_keys"
+                ? "Unknown field."
+                : issue.message,
+          })),
+        );
+      }
+      const result = await deps.submissionService.submitSubmission({
+        ...command,
+        projectId: project_id,
+        milestoneId: milestone_id,
+        filePath: uploaded.path,
+        originalName: uploaded.originalname,
+        idempotencyToken: requireIdempotencyToken(req),
+        body: parsedBody.data,
+      });
+      res.status(result.idempotent_replay ? 200 : 201).json(result);
+    } finally {
+      await removeUploadedTempFile(file);
+    }
+  };
+
+  /** `GET .../milestones/{milestone_id}/versions` (F-35 history). */
+  const listSubmissionVersions: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id, milestone_id } =
+      getValidatedParams<ProjectMilestoneParams>(req);
+    const query = getValidatedQuery<ListSubmissionVersionsQuery>(req);
+    res.status(200).json(
+      await deps.submissionService.listSubmissionVersions({
+        ...command,
+        projectId: project_id,
+        milestoneId: milestone_id,
+        query,
+      }),
+    );
+  };
+
+  /** Optional annotated attachment (FR-111): file ⇒ Idempotency-Key. */
+  const optionalAttachment = (req: Request) => {
+    if (req.file === undefined) return undefined;
+    return {
+      filePath: (req.file as Express.Multer.File & { path: string }).path,
+      originalName: req.file.originalname,
+      idempotencyToken: requireIdempotencyToken(req),
+    };
+  };
+
+  /**
+   * `POST /projects/{project_id}/submissions/{version_id}/review`
+   * (F-33): assigned supervisor only; JSON, or multipart with an
+   * optional annotated feedback attachment.
+   */
+  const reviewSubmission: RequestHandler = async (req, res) => {
+    const file = req.file;
+    try {
+      const command = requireWorkspaceActor(req);
+      const { project_id, version_id } =
+        getValidatedParams<ProjectSubmissionParams>(req);
+      const attachment = optionalAttachment(req);
+      const result = await deps.reviewService.reviewSubmission({
+        ...command,
+        projectId: project_id,
+        versionId: version_id,
+        body: parseBody(reviewSubmissionBodySchema, req.body),
+        ...(attachment !== undefined ? { attachment } : {}),
+      });
+      res.status(200).json(result);
+    } finally {
+      await removeUploadedTempFile(file);
+    }
+  };
+
+  /** `GET .../submissions/{version_id}/discussions` (F-34 thread). */
+  const listDiscussions: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id, version_id } =
+      getValidatedParams<ProjectSubmissionParams>(req);
+    const query = getValidatedQuery<ListDiscussionsQuery>(req);
+    res.status(200).json(
+      await deps.reviewService.listDiscussions({
+        ...command,
+        projectId: project_id,
+        versionId: version_id,
+        query,
+      }),
+    );
+  };
+
+  /**
+   * `POST .../submissions/{version_id}/discussions` (F-34): any group
+   * member or the assigned supervisor; formal feedback + attachment
+   * are supervisor-only (service-enforced).
+   */
+  const postDiscussion: RequestHandler = async (req, res) => {
+    const file = req.file;
+    try {
+      const command = requireWorkspaceActor(req);
+      const { project_id, version_id } =
+        getValidatedParams<ProjectSubmissionParams>(req);
+      const attachment = optionalAttachment(req);
+      const result = await deps.reviewService.postDiscussion({
+        ...command,
+        projectId: project_id,
+        versionId: version_id,
+        body: parseBody(postDiscussionBodySchema, req.body),
+        ...(attachment !== undefined ? { attachment } : {}),
+      });
+      res.status(201).json(result);
+    } finally {
+      await removeUploadedTempFile(file);
+    }
+  };
+
+  return {
+    downloadDocument,
+    submitSubmission,
+    listSubmissionVersions,
+    reviewSubmission,
+    listDiscussions,
+    postDiscussion,
+  };
 }
