@@ -7,6 +7,12 @@ import type {
   EmailTemplateRenderer,
   OutboxEventRecord,
 } from "./email-templates.js";
+import {
+  buildNotificationDispatchPlan,
+  PrismaNotificationDispatchWriter,
+  type NotificationDispatchPlan,
+  type NotificationDispatchWriter,
+} from "./notification-dispatch.js";
 
 /**
  * Transactional-outbox relay (F-71 core, FR-247, AGENTS.md §3.6).
@@ -40,6 +46,18 @@ import type {
  * - The one unavoidable window — crash after the provider accepted the
  *   email but before commit — is covered by passing the outbox row id as
  *   the sender's idempotency key (FR-257).
+ *
+ * Slice 7 Step 0 (F-72/F-73 generation + dispatch enabler): inside the
+ * same claim transaction the relay resolves the recipient from the
+ * payload email, persists the in-app notification for classified
+ * in-app-eligible types, and writes per-channel dispatch-ledger rows
+ * (`notification-dispatch.ts`). Email send behaviour and idempotency
+ * are unchanged; a failed send rolls the transaction back as before
+ * and is then ledgered as a failed attempt in a separate write, so
+ * the failure is recorded (FR-249) without altering retry semantics.
+ * Notification failure can therefore never roll back the academic
+ * transaction that produced the event — it committed before the relay
+ * ran (FR-247/FR-254, NFR-DOM).
  */
 
 export interface OutboxDispatchResult {
@@ -69,8 +87,21 @@ export interface OutboxEventStore {
    */
   dispatchAtomically(
     eventId: string,
-    dispatch: (event: OutboxEventRecord) => Promise<void>,
+    dispatch: (
+      event: OutboxEventRecord,
+      writer: NotificationDispatchWriter,
+    ) => Promise<void>,
   ): Promise<"dispatched" | "skipped">;
+  /**
+   * Ledger a failed email attempt after the claim transaction rolled
+   * back. Best-effort operational recording (FR-249): the relay logs
+   * and swallows failures here so retry behaviour never changes.
+   */
+  recordEmailFailure(
+    plan: NotificationDispatchPlan,
+    errorMessage: string,
+    nextRetryAt: Date,
+  ): Promise<void>;
 }
 
 interface OutboxRow {
@@ -108,7 +139,10 @@ export class PrismaOutboxEventStore implements OutboxEventStore {
 
   async dispatchAtomically(
     eventId: string,
-    dispatch: (event: OutboxEventRecord) => Promise<void>,
+    dispatch: (
+      event: OutboxEventRecord,
+      writer: NotificationDispatchWriter,
+    ) => Promise<void>,
   ): Promise<"dispatched" | "skipped"> {
     return this.client.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<OutboxRow[]>`
@@ -123,15 +157,18 @@ export class PrismaOutboxEventStore implements OutboxEventStore {
         return "skipped";
       }
 
-      await dispatch({
-        id: row.id,
-        institutionId: row.institution_id,
-        eventType: row.event_type,
-        aggregateType: row.aggregate_type,
-        aggregateId: row.aggregate_id,
-        payload: row.payload_jsonb,
-        createdAt: row.created_at,
-      });
+      await dispatch(
+        {
+          id: row.id,
+          institutionId: row.institution_id,
+          eventType: row.event_type,
+          aggregateType: row.aggregate_type,
+          aggregateId: row.aggregate_id,
+          payload: row.payload_jsonb,
+          createdAt: row.created_at,
+        },
+        new PrismaNotificationDispatchWriter(tx),
+      );
 
       await tx.transactional_outbox_events.update({
         where: { id: row.id },
@@ -145,6 +182,16 @@ export class PrismaOutboxEventStore implements OutboxEventStore {
 
       return "dispatched";
     });
+  }
+
+  async recordEmailFailure(
+    plan: NotificationDispatchPlan,
+    errorMessage: string,
+    nextRetryAt: Date,
+  ): Promise<void> {
+    await new PrismaNotificationDispatchWriter(
+      this.client,
+    ).persistEmailFailure(plan, errorMessage, nextRetryAt);
   }
 }
 
@@ -211,12 +258,31 @@ export class OutboxRelay {
       }
       result.examined += 1;
 
+      // Captured once rendering + recipient resolution succeed, so a
+      // send failure can be ledgered after the claim transaction
+      // rolls back. Render/resolution failures have no plan and are
+      // logged only, exactly as before Step 0.
+      let failurePlan: NotificationDispatchPlan | null = null;
       try {
         const outcome = await this.store.dispatchAtomically(
           eventId,
-          async (event) => {
+          async (event, writer) => {
             const message = this.renderer.render(event);
-            await this.emailSender.send(message);
+            const recipient = await writer.resolveRecipient(
+              message.to,
+              event.institutionId,
+            );
+            const plan = buildNotificationDispatchPlan({
+              event,
+              rendered: message,
+              recipient,
+            });
+            failurePlan = plan;
+            const sendResult = await this.emailSender.send(message);
+            await writer.persistDelivered(
+              plan,
+              sendResult.providerMessageId,
+            );
           },
         );
         if (outcome === "dispatched") {
@@ -232,10 +298,24 @@ export class OutboxRelay {
           this.retryBaseDelayMs * 2 ** (attempts - 1),
           this.retryMaxDelayMs,
         );
-        this.retries.set(eventId, {
-          attempts,
-          nextAttemptAt: this.now() + delay,
-        });
+        const nextAttemptAt = this.now() + delay;
+        this.retries.set(eventId, { attempts, nextAttemptAt });
+        if (failurePlan !== null) {
+          try {
+            await this.store.recordEmailFailure(
+              failurePlan,
+              error instanceof Error
+                ? error.message.slice(0, 1_000)
+                : "Unknown dispatch failure",
+              new Date(nextAttemptAt),
+            );
+          } catch (ledgerError) {
+            this.logger.error(
+              { module: "outbox-relay", err: ledgerError, eventId },
+              "Failed to ledger email dispatch failure; retry behaviour unchanged",
+            );
+          }
+        }
         this.logger.error(
           {
             module: "outbox-relay",

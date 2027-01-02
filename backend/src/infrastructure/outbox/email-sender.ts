@@ -24,8 +24,14 @@ export interface EmailMessage {
   eventType: string;
 }
 
+/** Outcome of a successful send, ledgered on the dispatch row (FR-249). */
+export interface EmailSendResult {
+  /** Provider-assigned message id, or null when the transport has none. */
+  providerMessageId: string | null;
+}
+
 export interface EmailSender {
-  send(message: EmailMessage): Promise<void>;
+  send(message: EmailMessage): Promise<EmailSendResult>;
 }
 
 export interface LogEmailSenderOptions {
@@ -52,7 +58,7 @@ export class LogEmailSender implements EmailSender {
     this.includeBody = options.includeBody;
   }
 
-  async send(message: EmailMessage): Promise<void> {
+  async send(message: EmailMessage): Promise<EmailSendResult> {
     this.logger.info(
       {
         module: "outbox-relay",
@@ -65,5 +71,6 @@ export class LogEmailSender implements EmailSender {
       },
       "Transactional email dispatched via log transport (not delivered)",
     );
+    return { providerMessageId: null };
   }
 }

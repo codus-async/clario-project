@@ -56,7 +56,8 @@ export const COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT =
  * event type wedges the relay, so producer and template must land together
  * and registering early is safe. Payloads carry summary context plus a deep
  * link only — never topic titles, feedback or other confidential academic
- * content (FR-248). Email-only; in-app notifications (F-72) are deferred.
+ * content (FR-248). Channel classification lives in
+ * `notification-channels.ts` (F-72/F-73, Slice 7 Step 0).
  */
 
 /** Cohort registration notification to the student (F-19, FR-061). */
@@ -100,7 +101,8 @@ export const SUPERVISOR_REASSIGNMENT_NOTIFICATION_EVENT =
  * registered in Step 0 ahead of their producers (Steps 1–8) so the
  * relay never meets an unknown type. Payloads carry summary context
  * plus a deep link only — never document, feedback or discussion
- * content (FR-248). Email-only (decision 19); in-app (F-72) deferred.
+ * content (FR-248). Channel classification lives in
+ * `notification-channels.ts` (F-72/F-73, Slice 7 Step 0).
  */
 
 /** Milestone deadline set/changed: notify students + supervisors (FR-097). */
@@ -210,3 +212,49 @@ export const ASSESSMENT_REMINDER_NOTIFICATION_EVENT =
  */
 export const RESULT_PUBLICATION_NOTIFICATION_EVENT =
   "RESULT_PUBLICATION_NOTIFICATION";
+
+/**
+ * Every outbox event type producers may emit, in registration order.
+ * The notification channel registry (`notification-channels.ts`) is
+ * keyed by this union, so a new event type cannot compile until it is
+ * explicitly classified for in-app delivery (Slice 7 decision 3,
+ * default-deny: unclassified types are email-only at runtime).
+ */
+export const OUTBOX_EVENT_TYPES = [
+  AUTH_PASSWORD_RESET_REQUESTED_EVENT,
+  INSTITUTION_ONBOARDING_INVITATION_EVENT,
+  PLATFORM_ADMIN_INVITATION_EVENT,
+  INSTITUTIONAL_USER_INVITATION_EVENT,
+  SUBSCRIPTION_STATUS_CHANGED_EVENT,
+  COORDINATOR_APPOINTMENT_NOTIFICATION_EVENT,
+  COHORT_REGISTRATION_NOTIFICATION_EVENT,
+  PROJECT_GROUP_ASSIGNMENT_NOTIFICATION_EVENT,
+  PROJECT_GROUP_SUBMITTER_NOTIFICATION_EVENT,
+  PROJECT_GROUP_MEMBERSHIP_NOTIFICATION_EVENT,
+  TOPIC_PROPOSAL_SUBMITTED_NOTIFICATION_EVENT,
+  TOPIC_PROPOSAL_DECISION_NOTIFICATION_EVENT,
+  TOPIC_ALTERNATIVE_RESPONSE_NOTIFICATION_EVENT,
+  SUPERVISOR_ASSIGNMENT_NOTIFICATION_EVENT,
+  SUPERVISOR_REASSIGNMENT_NOTIFICATION_EVENT,
+  MILESTONE_DEADLINE_NOTIFICATION_EVENT,
+  SUBMISSION_RECEIVED_NOTIFICATION_EVENT,
+  SUBMISSION_REVIEW_DECISION_NOTIFICATION_EVENT,
+  DISCUSSION_ENTRY_NOTIFICATION_EVENT,
+  SHARED_DOCUMENT_NOTIFICATION_EVENT,
+  EXTENSION_REQUESTED_NOTIFICATION_EVENT,
+  EXTENSION_RECOMMENDATION_NOTIFICATION_EVENT,
+  EXTENSION_DECISION_NOTIFICATION_EVENT,
+  DEADLINE_REMINDER_NOTIFICATION_EVENT,
+  OVERDUE_ALERT_NOTIFICATION_EVENT,
+  LATE_PENALTY_OVERRIDE_NOTIFICATION_EVENT,
+  EXAMINER_APPOINTMENT_NOTIFICATION_EVENT,
+  EXAMINER_REMOVAL_NOTIFICATION_EVENT,
+  DEFENCE_SCHEDULE_NOTIFICATION_EVENT,
+  EXAMINER_ASSESSMENT_NOTIFICATION_EVENT,
+  SUPERVISOR_ASSESSMENT_NOTIFICATION_EVENT,
+  RESULT_CONSOLIDATION_NOTIFICATION_EVENT,
+  ASSESSMENT_REMINDER_NOTIFICATION_EVENT,
+  RESULT_PUBLICATION_NOTIFICATION_EVENT,
+] as const;
+
+export type OutboxEventType = (typeof OUTBOX_EVENT_TYPES)[number];

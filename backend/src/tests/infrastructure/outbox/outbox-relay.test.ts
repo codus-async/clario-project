@@ -5,7 +5,13 @@ import {
   LogEmailSender,
   type EmailMessage,
   type EmailSender,
+  type EmailSendResult,
 } from "../../../infrastructure/outbox/email-sender.js";
+import type {
+  NotificationDispatchPlan,
+  NotificationDispatchWriter,
+  ResolvedNotificationRecipient,
+} from "../../../infrastructure/outbox/notification-dispatch.js";
 import {
   EmailTemplateRenderer,
   UnknownOutboxEventTypeError,
@@ -121,17 +127,35 @@ class FakeOutboxStore implements OutboxEventStore {
 
   async dispatchAtomically(
     eventId: string,
-    dispatch: (event: OutboxEventRecord) => Promise<void>,
+    dispatch: (
+      event: OutboxEventRecord,
+      writer: NotificationDispatchWriter,
+    ) => Promise<void>,
   ): Promise<"dispatched" | "skipped"> {
     const stored = this.events.get(eventId);
     if (stored === undefined || stored.processed) {
       return "skipped";
     }
-    await dispatch(stored.record);
+    await dispatch(stored.record, {
+      // Step 0 dispatch-ledger behaviour is covered in
+      // notification-dispatch.test.ts; here no recipient resolves.
+      resolveRecipient: async (): Promise<ResolvedNotificationRecipient | null> =>
+        null,
+      persistDelivered: async (): Promise<void> => undefined,
+      persistEmailFailure: async (): Promise<void> => undefined,
+    });
     stored.processed = true;
     stored.payloadPurged = true;
     stored.record = { ...stored.record, payload: { purged: true } };
     return "dispatched";
+  }
+
+  async recordEmailFailure(
+    _plan: NotificationDispatchPlan,
+    _errorMessage: string,
+    _nextRetryAt: Date,
+  ): Promise<void> {
+    return undefined;
   }
 }
 
@@ -139,12 +163,13 @@ class RecordingSender implements EmailSender {
   readonly messages: EmailMessage[] = [];
   failuresRemaining = 0;
 
-  async send(message: EmailMessage): Promise<void> {
+  async send(message: EmailMessage): Promise<EmailSendResult> {
     if (this.failuresRemaining > 0) {
       this.failuresRemaining -= 1;
       throw new Error("email provider unreachable");
     }
     this.messages.push(message);
+    return { providerMessageId: null };
   }
 }
 
