@@ -18,6 +18,7 @@ import type { SupervisorAssignmentService } from "./supervisor-assignment.servic
 import type { ExaminerAppointmentService } from "./examiner-appointment.service.js";
 import type { DefenceScheduleService } from "./defence-schedule.service.js";
 import type { AssessmentMonitoringService } from "./assessment-monitoring.service.js";
+import type { ResultsPublicationService } from "./results-publication.service.js";
 import type { TopicProposalService } from "./topic-proposal.service.js";
 import type { WorkspaceProgressService } from "./workspace-progress.service.js";
 import { requireCoordinatorActor } from "./coordinator-scope.js";
@@ -37,6 +38,10 @@ import type {
   AssessmentMonitoringQuery,
   AssessmentReminderBody,
 } from "./schemas/assessment-monitoring.schemas.js";
+import type {
+  ApproveResultsBody,
+  PublishResultsBody,
+} from "./schemas/results-publication.schemas.js";
 import type {
   ListCoordinatorTopicProposalsQuery,
   ListTopicProposalsQuery,
@@ -137,6 +142,8 @@ export interface CoordinatorController {
   consolidatedSheet: RequestHandler;
   consolidateProject: RequestHandler;
   assessmentReminder: RequestHandler;
+  approveResults: RequestHandler;
+  publishResults: RequestHandler;
 }
 
 export function createCoordinatorController(deps: {
@@ -149,6 +156,7 @@ export function createCoordinatorController(deps: {
   examinerAppointmentService: ExaminerAppointmentService;
   defenceScheduleService: DefenceScheduleService;
   assessmentMonitoringService: AssessmentMonitoringService;
+  resultsPublicationService: ResultsPublicationService;
 }): CoordinatorController {
   const cohortService = deps.cohortStudentService;
   const allocationService = deps.allocationGroupService;
@@ -159,6 +167,7 @@ export function createCoordinatorController(deps: {
   const examinerService = deps.examinerAppointmentService;
   const defenceService = deps.defenceScheduleService;
   const monitoringService = deps.assessmentMonitoringService;
+  const resultsService = deps.resultsPublicationService;
 
   const listStudents: RequestHandler = async (req, res) => {
     const scope = requireCoordinatorActor(req);
@@ -747,6 +756,24 @@ export function createCoordinatorController(deps: {
     );
   };
 
+  /** `POST /coordinator/projects/approve-results` (F-59, FR-204). */
+  const approveResults: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<ApproveResultsBody>(req);
+    res
+      .status(200)
+      .json(await resultsService.approveResults({ ...scope, body }));
+  };
+
+  /** `POST /coordinator/projects/publish-results` (F-60, FR-208). */
+  const publishResults: RequestHandler = async (req, res) => {
+    const scope = requireCoordinatorActor(req);
+    const body = getValidatedBody<PublishResultsBody>(req);
+    res
+      .status(200)
+      .json(await resultsService.publishResults({ ...scope, body }));
+  };
+
   return {
     listStudents,
     registerStudent,
@@ -795,5 +822,7 @@ export function createCoordinatorController(deps: {
     consolidatedSheet,
     consolidateProject,
     assessmentReminder,
+    approveResults,
+    publishResults,
   };
 }

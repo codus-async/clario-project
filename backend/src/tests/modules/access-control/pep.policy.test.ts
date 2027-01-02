@@ -1457,6 +1457,11 @@ describe("Slice 5 route classification (F-18, BR-25, Step 0 pins)", () => {
     "/api/v1/coordinator/projects/123/consolidated-sheet",
     "/api/v1/coordinator/projects/123/consolidate",
     "/api/v1/coordinator/projects/123/assessments/reminder",
+    // Slice 6 Step 7 (F-59–F-62): approval/publication + student result.
+    "/api/v1/coordinator/projects/approve-results",
+    "/api/v1/coordinator/projects/publish-results",
+    "/api/v1/student/projects/123/result-breakdown",
+    "/api/v1/student/projects/123/completion-status",
     "/api/v1/projects/123/milestones/456/submissions",
     "/api/v1/projects/123/submissions/456/review",
     "/api/v1/projects/123/submissions/456/discussions",

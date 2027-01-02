@@ -769,3 +769,188 @@ export const assessmentReminderResultDtoSchema = z.strictObject({
 export type AssessmentReminderResultDto = z.infer<
   typeof assessmentReminderResultDtoSchema
 >;
+
+/**
+ * Slice 6 Step 7 approval/publication/breakdown/completion
+ * contracts (F-59–F-62, FR-204–FR-218, decisions 17–20).
+ * Coordinator bulk actions are all-or-nothing per call; per-project
+ * publication is allowed (decision 17, FR-208) with programme
+ * completeness reported as a warning, never a gate. Student
+ * breakdown is own-result only: examiner sheets are anonymised
+ * "Examiner 1/2" with no examiner user id/name (decision 18), the
+ * supervisor is named, and no other group member's supervisor
+ * score/feedback ever serialises (FR-121/FR-214). Marks are exact
+ * NUMERIC strings. Completion: the five FR-216 condition flags are
+ * literal (condition 5 is published AND passed); lifecycle/status
+ * completion is terminal on publication when conditions 1–4 hold,
+ * including a FAIL outcome (decision 19) — so a failed student is
+ * COMPLETED with academic_outcome FAIL and condition 5 false.
+ */
+export const RESULTS_BULK_MAX_PROJECTS = 1000;
+
+export const resultActionStudentDtoSchema = z.strictObject({
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  final_rounded_score: finalRoundedScoreSchema,
+  letter_grade: z.string().min(1).max(10),
+  academic_outcome: z.enum(AcademicOutcome),
+});
+export type ResultActionStudentDto = z.infer<
+  typeof resultActionStudentDtoSchema
+>;
+
+export const approveResultsResultDtoSchema = z.strictObject({
+  programme_id: z.uuid(),
+  academic_session_id: z.uuid(),
+  approved_count: z.number().int().min(1),
+  items: z.array(
+    z.strictObject({
+      project_id: z.uuid(),
+      lifecycle_status: z.enum(ProjectLifecycleStatus),
+      result_approval_status: z.enum(ResultApprovalStatus),
+      approved_at: isoDateTimeUtcSchema,
+      student_count: z.number().int().min(1),
+      students: z.array(resultActionStudentDtoSchema),
+    }),
+  ),
+});
+export type ApproveResultsResultDto = z.infer<
+  typeof approveResultsResultDtoSchema
+>;
+
+/** `POST /coordinator/projects/publish-results` (FR-208–FR-211). */
+export const publishResultsResultDtoSchema = z.strictObject({
+  programme_id: z.uuid(),
+  academic_session_id: z.uuid(),
+  published_count: z.number().int().min(1),
+  items: z.array(
+    z.strictObject({
+      project_id: z.uuid(),
+      lifecycle_status: z.enum(ProjectLifecycleStatus),
+      result_approval_status: z.enum(ResultApprovalStatus),
+      published_at: isoDateTimeUtcSchema,
+      student_count: z.number().int().min(1),
+      students: z.array(resultActionStudentDtoSchema),
+    }),
+  ),
+  /** Decision 17: warning only — unpublished projects never block. */
+  programme_completeness: z.strictObject({
+    total_projects: z.number().int().min(0),
+    published_projects: z.number().int().min(0),
+    unpublished_projects: z.number().int().min(0),
+    is_complete: z.boolean(),
+    warning: z.string().min(1).nullable(),
+  }),
+});
+export type PublishResultsResultDto = z.infer<
+  typeof publishResultsResultDtoSchema
+>;
+
+export const completionConditionsDtoSchema = z.strictObject({
+  topic_approved: z.boolean(),
+  interim_milestones_approved: z.boolean(),
+  final_submission_approved: z.boolean(),
+  assessments_completed: z.boolean(),
+  result_published_and_passed: z.boolean(),
+});
+export type CompletionConditionsDto = z.infer<
+  typeof completionConditionsDtoSchema
+>;
+
+export const completionStatusValueSchema = z.enum([
+  "IN_PROGRESS",
+  "COMPLETED",
+]);
+export type CompletionStatusValue = z.infer<
+  typeof completionStatusValueSchema
+>;
+
+/** `GET /student/projects/{id}/completion-status` (FR-216–FR-218). */
+export const studentCompletionStatusDtoSchema = z.strictObject({
+  project_id: z.uuid(),
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  lifecycle_status: z.enum(ProjectLifecycleStatus),
+  result_approval_status: z.enum(ResultApprovalStatus),
+  conditions: completionConditionsDtoSchema,
+  /** All five literal FR-216 flags true (implies PASS). */
+  all_conditions_met: z.boolean(),
+  /** Terminal completion incl. FAIL on publication (decision 19). */
+  status: completionStatusValueSchema,
+  is_completed: z.boolean(),
+  academic_outcome: z.enum(AcademicOutcome).nullable(),
+  letter_grade: z.string().min(1).max(10).nullable(),
+  published_at: isoDateTimeUtcSchema.nullable(),
+});
+export type StudentCompletionStatusDto = z.infer<
+  typeof studentCompletionStatusDtoSchema
+>;
+
+/** `GET /student/projects/{id}/result-breakdown` (FR-213/FR-214). */
+export const studentResultBreakdownDtoSchema = z.strictObject({
+  project_id: z.uuid(),
+  project_type: examinerProjectTypeSchema,
+  group_id: z.uuid().nullable(),
+  group_code: z.string().min(1).nullable(),
+  approved_topic_title: z.string().min(1).max(300).nullable(),
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  matriculation_number: z.string().min(1),
+  lifecycle_status: z.enum(ProjectLifecycleStatus),
+  result_approval_status: z.enum(ResultApprovalStatus),
+  published_at: isoDateTimeUtcSchema,
+  supervisor: z.strictObject({
+    supervisor_user_id: z.uuid().nullable(),
+    supervisor_full_name: z.string().min(1).nullable(),
+    score: assessmentMarksSchema,
+    max_marks: assessmentMarksSchema,
+    criterion_scores: z.array(supervisorCriterionScoreDtoSchema),
+    qualitative_feedback: z
+      .string()
+      .max(SUPERVISOR_FEEDBACK_MAX_LENGTH)
+      .nullable(),
+  }),
+  /** Anonymised (decision 18): label only, never id/name. */
+  examiners: z.array(
+    z.strictObject({
+      label: z.string().regex(/^Examiner [1-9]\d*$/),
+      document_score: assessmentMarksSchema,
+      document_max_marks: assessmentMarksSchema,
+      document_criterion_scores: z.array(examinerCriterionScoreDtoSchema),
+      defence_score: assessmentMarksSchema,
+      defence_max_marks: assessmentMarksSchema,
+      defence_criterion_scores: z.array(examinerCriterionScoreDtoSchema),
+      total_score: assessmentMarksSchema,
+      formal_examination_feedback: z
+        .string()
+        .max(EXAMINER_FEEDBACK_MAX_LENGTH)
+        .nullable(),
+    }),
+  ),
+  consolidated: z.strictObject({
+    examiner_document_score: assessmentMarksSchema,
+    examiner_document_max_marks: assessmentMarksSchema,
+    examiner_defence_score: assessmentMarksSchema,
+    examiner_defence_max_marks: assessmentMarksSchema,
+    examiner_total_score: assessmentMarksSchema,
+    consolidation_method: z.enum(ConsolidationMethod),
+    individual_supervisor_score: assessmentMarksSchema,
+    gross_score: assessmentMarksSchema,
+    effective_late_penalty: assessmentMarksSchema,
+    net_unrounded_score: assessmentMarksSchema,
+    final_rounded_score: finalRoundedScoreSchema,
+    total_max_marks: assessmentMarksSchema,
+    pass_mark_threshold: assessmentMarksSchema,
+    letter_grade: z.string().min(1).max(10),
+    academic_outcome: z.enum(AcademicOutcome),
+  }),
+  completion: z.strictObject({
+    conditions: completionConditionsDtoSchema,
+    all_conditions_met: z.boolean(),
+    status: completionStatusValueSchema,
+    is_completed: z.boolean(),
+  }),
+});
+export type StudentResultBreakdownDto = z.infer<
+  typeof studentResultBreakdownDtoSchema
+>;

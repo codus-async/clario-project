@@ -9,6 +9,7 @@ import {
   examinerProjectParamsSchema,
   supervisorProjectParamsSchema,
   supervisorStudentAssessmentParamsSchema,
+  studentProjectParamsSchema,
   listExaminerProjectsQuerySchema,
   coordinatorExtensionParamsSchema,
   coordinatorLatePenaltyParamsSchema,
@@ -304,6 +305,30 @@ export function createSupervisorAssessmentRouter(
     "/projects/:project_id/students/:student_user_id/assessment/submit",
     createParamsValidator(supervisorStudentAssessmentParamsSchema),
     controller.submitSupervisorAssessment,
+  );
+  return router;
+}
+
+/**
+ * Student published result routes (F-61/F-62, Slice 6 Step 7),
+ * mounted at `/api/v1/student`. The prefix is PEP-confidential
+ * (classified Slice 4 Step 0), so IA/PA are denied before any
+ * handler; the service re-checks own-project relationship on
+ * every request (SEC-11/FR-121).
+ */
+export function createStudentResultRouter(
+  controller: WorkspaceController,
+): Router {
+  const router: Router = Router();
+  router.get(
+    "/projects/:project_id/result-breakdown",
+    createParamsValidator(studentProjectParamsSchema),
+    controller.getStudentResultBreakdown,
+  );
+  router.get(
+    "/projects/:project_id/completion-status",
+    createParamsValidator(studentProjectParamsSchema),
+    controller.getStudentCompletionStatus,
   );
   return router;
 }

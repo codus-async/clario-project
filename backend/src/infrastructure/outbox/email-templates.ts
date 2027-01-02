@@ -36,6 +36,7 @@ import {
   SUPERVISOR_ASSESSMENT_NOTIFICATION_EVENT,
   RESULT_CONSOLIDATION_NOTIFICATION_EVENT,
   ASSESSMENT_REMINDER_NOTIFICATION_EVENT,
+  RESULT_PUBLICATION_NOTIFICATION_EVENT,
 } from "./outbox-events.js";
 
 /**
@@ -337,6 +338,12 @@ const assessmentReminderNotificationPayloadSchema = z.object({
   outstanding_count: z.number().int().min(1),
 });
 
+/** F-60 publication payload (FR-211): no scores/grades/outcome/feedback. */
+const resultPublicationNotificationPayloadSchema = z.object({
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+});
+
 /** F-49 defence schedule payload (FR-168): date/time/venue, no instructions. */
 const defenceScheduleNotificationPayloadSchema = z.object({
   ...slice4NotificationBase,
@@ -434,6 +441,8 @@ export class EmailTemplateRenderer {
         return this.renderResultConsolidationNotification(event);
       case ASSESSMENT_REMINDER_NOTIFICATION_EVENT:
         return this.renderAssessmentReminderNotification(event);
+      case RESULT_PUBLICATION_NOTIFICATION_EVENT:
+        return this.renderResultPublicationNotification(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -1317,6 +1326,24 @@ export class EmailTemplateRenderer {
           ? "You have an outstanding examiner assessment for a project assigned to you."
           : `You have ${String(payload.outstanding_count)} outstanding student performance assessment(s) for a project you supervise.`,
         "Sign in to Clario to complete the assessment.",
+      ],
+    );
+  }
+
+  private renderResultPublicationNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      resultPublicationNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      "[Clario] Your project result has been published",
+      [
+        "Your final-year project result has been published.",
+        "Sign in to Clario to view your private result breakdown and completion status.",
       ],
     );
   }
