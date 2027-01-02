@@ -49,6 +49,10 @@ export const ERROR_CODES = {
   SUBMISSION_REVIEW_STATE_CONFLICT: "SUBMISSION_REVIEW_STATE_CONFLICT",
   EXTENSION_REQUEST_STATE_CONFLICT: "EXTENSION_REQUEST_STATE_CONFLICT",
   SHARED_DOCUMENT_STATE_CONFLICT: "SHARED_DOCUMENT_STATE_CONFLICT",
+
+  // Slice 6 examination/assessment/results state conflicts (F-46–F-62):
+  // the structure is immutable once an assessment is submitted (FR-177).
+  ASSESSMENT_STRUCTURE_LOCKED: "ASSESSMENT_STRUCTURE_LOCKED",
 } as const;
 
 export type DocumentedErrorCode =
@@ -185,5 +189,9 @@ export const ERROR_METADATA: Record<
   SHARED_DOCUMENT_STATE_CONFLICT: {
     status: 409,
     title: "Shared Document State Conflict",
+  },
+  ASSESSMENT_STRUCTURE_LOCKED: {
+    status: 409,
+    title: "Assessment Structure Locked",
   },
 };

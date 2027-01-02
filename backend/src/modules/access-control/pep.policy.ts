@@ -297,6 +297,11 @@ export const DEFAULT_PEP_OPTIONS: PepOptions = {
       basis: "late-penalty policy (F-44, decision 6)",
     },
     {
+      prefix: "/api/v1/coordinator/assessment-structure",
+      classification: "confidential",
+      basis: "assessment structure (F-51, FR-172)",
+    },
+    {
       prefix: "/api/v1/coordinator/late-penalties",
       classification: "confidential",
       basis: "late-penalty overrides (F-44, decision 6)",

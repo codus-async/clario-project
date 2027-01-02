@@ -225,3 +225,20 @@ export function assertCoordinatorCommand(command: {
 export function assertCoordinatorScopeWritable(scope: CoordinatorScope): void {
   assertAcademicScopeWritable(scope);
 }
+
+/**
+ * Examination/results write guard (Slice 6 decision 20): the narrow
+ * CLOSED-session carve-out. Examination, assessment and results work
+ * legitimately postdates session close, so CLOSED sessions stay
+ * writable for those surfaces only; archived programmes still block,
+ * and every other Slice 5 write rule is unchanged. Use ONLY for
+ * F-46–F-62 surfaces.
+ */
+export function assertExaminationScopeWritable(scope: CoordinatorScope): void {
+  if (scope.programmeStatus !== AcademicEntityStatus.ACTIVE) {
+    throw new AppError(
+      ERROR_CODES.PROGRAMME_ARCHIVED,
+      "This programme is archived; no examination or results work can be recorded under it.",
+    );
+  }
+}
