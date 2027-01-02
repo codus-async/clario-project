@@ -396,3 +396,141 @@ export const formalSubmissionVersionDtoSchema = z.object({
 export type FormalSubmissionVersionDtoInput = z.infer<
   typeof formalSubmissionVersionDtoSchema
 >;
+
+/**
+ * Slice 5 Step 4 review/feedback/discussion contracts (F-33/F-34,
+ * FR-106–FR-115). Review decisions are the assigned supervisor's alone
+ * (BR-26 coordinator read-only monitoring, decision 6 — coordinator
+ * payloads carry decision/status/timestamp/reviewer, never feedback
+ * text); feedback is a version-bound FORMAL_REVIEW_FEEDBACK discussion
+ * entry (FR-111), discussions are version-bound only (BR-27, no
+ * free-floating chat) and append-only in v1 (decision 12). Final
+ * approval marks the examination document by derivation (FR-107,
+ * decision 10) and leaves lifecycle at FINAL_SUBMITTED (decision 11).
+ */
+
+/** Decisions a supervisor may record (PENDING is not a decision). */
+export const SUBMISSION_REVIEW_DECISIONS = [
+  "APPROVED",
+  "REVISIONS_REQUESTED",
+  "REJECTED",
+] as const;
+export const submissionReviewDecisionSchema = z.enum(
+  SUBMISSION_REVIEW_DECISIONS,
+);
+export type SubmissionReviewDecision = z.infer<
+  typeof submissionReviewDecisionSchema
+>;
+
+/** DB check: comment_body 1–5,000 chars. */
+export const DISCUSSION_BODY_MAX_LENGTH = 5000;
+/** Mandatory feedback on revisions/rejection must be substantive. */
+export const REVIEW_FEEDBACK_MIN_LENGTH = 20;
+
+export const reviewSubmissionRequestDtoSchema = z
+  .object({
+    decision: submissionReviewDecisionSchema,
+    feedback: z
+      .string()
+      .trim()
+      .max(DISCUSSION_BODY_MAX_LENGTH)
+      .optional()
+      .transform((value) =>
+        value === undefined || value === "" ? undefined : value,
+      ),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (
+      value.decision !== "APPROVED" &&
+      (value.feedback === undefined ||
+        value.feedback.length < REVIEW_FEEDBACK_MIN_LENGTH)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["feedback"],
+        message:
+          "Feedback of at least 20 characters is required when requesting revisions or rejecting.",
+      });
+    }
+  });
+export type ReviewSubmissionRequestDtoInput = z.infer<
+  typeof reviewSubmissionRequestDtoSchema
+>;
+
+export const postDiscussionRequestDtoSchema = z
+  .object({
+    commentBody: z.string().trim().min(1).max(DISCUSSION_BODY_MAX_LENGTH),
+    // Students may only post DISCUSSION_COMMENT; FORMAL_REVIEW_FEEDBACK
+    // is the assigned supervisor's (enforced by the service, FR-111).
+    entryType: discussionEntryTypeSchema.default(DiscussionEntryType.DISCUSSION_COMMENT),
+  })
+  .strict();
+export type PostDiscussionRequestDtoInput = z.infer<
+  typeof postDiscussionRequestDtoSchema
+>;
+
+/** Annotated feedback attachment metadata (download via Step 0 route). */
+export const discussionAttachmentDtoSchema = z.object({
+  storageObjectId: uuidSchema,
+  downloadPath: z.string(),
+  sanitizedFileName: z.string().nullable(),
+  validatedExtension: allowedFileExtensionSchema,
+  fileSizeBytes: fileSizeBytesSchema,
+});
+export type DiscussionAttachmentDtoInput = z.infer<
+  typeof discussionAttachmentDtoSchema
+>;
+
+/** One version-bound feedback/discussion entry as exposed on the wire. */
+export const discussionEntryDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  submissionVersionId: uuidSchema,
+  milestoneId: uuidSchema,
+  milestoneTitle: z.string().min(1).max(150),
+  milestoneSequenceNumber: z.number().int().positive(),
+  versionNumber: z.number().int().positive(),
+  entryType: discussionEntryTypeSchema,
+  authorUserId: uuidSchema,
+  authorFullName: z.string().nullable(),
+  authorRole: z.string(),
+  commentBody: z.string().min(1).max(DISCUSSION_BODY_MAX_LENGTH),
+  annotatedAttachment: discussionAttachmentDtoSchema.nullable(),
+  createdAtUtc: isoDateTimeUtcSchema,
+});
+export type DiscussionEntryDtoInput = z.infer<
+  typeof discussionEntryDtoSchema
+>;
+
+/** Review outcome (FR-110): decision, timestamp, reviewer, unlock. */
+export const submissionReviewResultDtoSchema = z.object({
+  submissionVersionId: uuidSchema,
+  projectId: uuidSchema,
+  milestoneId: uuidSchema,
+  milestoneTitle: z.string().min(1).max(150),
+  milestoneSequenceNumber: z.number().int().positive(),
+  milestoneType: milestoneTypeSchema,
+  versionNumber: z.number().int().positive(),
+  decision: submissionReviewDecisionSchema,
+  progressState: projectMilestoneStateValueSchema,
+  reviewedBySupervisorId: uuidSchema,
+  reviewedByFullName: z.string().nullable(),
+  reviewedAtUtc: isoDateTimeUtcSchema,
+  feedbackEntryId: uuidSchema.nullable(),
+  annotatedAttachmentObjectId: uuidSchema.nullable(),
+  nextMilestone: z
+    .object({
+      milestoneId: uuidSchema,
+      sequenceNumber: z.number().int().positive(),
+      title: z.string().min(1).max(150),
+      progressState: projectMilestoneStateValueSchema,
+    })
+    .nullable(),
+  /** FR-107/decision 10: approved final version, derived. */
+  isExaminationDocument: z.boolean(),
+  lifecycleStatus: z.string(),
+});
+export type SubmissionReviewResultDtoInput = z.infer<
+  typeof submissionReviewResultDtoSchema
+>;

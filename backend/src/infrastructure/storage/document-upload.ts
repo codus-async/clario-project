@@ -26,6 +26,12 @@ import { ERROR_CODES } from "../../errors/error-codes.js";
 export function createDocumentUploadMiddleware(options?: {
   tempDir?: string;
   maxFileBytes?: number;
+  /**
+   * Optional-file variant (Step 4 review/discussion): JSON requests
+   * pass through untouched, multipart requests may carry zero or one
+   * file part. The handler decides whether a file was required.
+   */
+  optionalFile?: boolean;
 }): RequestHandler {
   const maxFileBytes = options?.maxFileBytes ?? MAX_UPLOAD_FILE_SIZE_BYTES;
   const upload = multer({
@@ -48,6 +54,10 @@ export function createDocumentUploadMiddleware(options?: {
   return (req, res, next) => {
     const contentType = req.headers["content-type"] ?? "";
     if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
+      if (options?.optionalFile === true) {
+        next();
+        return;
+      }
       next(
         new AppError(
           ERROR_CODES.VALIDATION_ERROR,
