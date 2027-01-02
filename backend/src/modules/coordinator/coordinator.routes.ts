@@ -41,6 +41,11 @@ import {
   updateProgrammeGuidelinesBodySchema,
 } from "./schemas/milestones.schemas.js";
 import {
+  assessmentMonitoringQuerySchema,
+  assessmentReminderBodySchema,
+  consolidateProjectBodySchema,
+} from "./schemas/assessment-monitoring.schemas.js";
+import {
   coordinatorProgressMonitoringQuerySchema,
   listSupervisorDashboardProjectsQuerySchema,
 } from "./schemas/workspace-progress.schemas.js";
@@ -254,6 +259,32 @@ export function createCoordinatorRouter(
     "/defence-schedules/:schedule_id/complete",
     createParamsValidator(defenceScheduleIdParamsSchema),
     controller.completeDefenceSchedule,
+  );
+  // Slice 6 Step 6 (F-57/F-58): monitoring, consolidated sheet,
+  // consolidation refresh and assessment reminders under the
+  // confidential coordinator prefix (IA/PA denied, scores
+  // coordinator-only).
+  router.get(
+    "/assessments/monitoring",
+    createQueryValidator(assessmentMonitoringQuerySchema),
+    controller.assessmentMonitoring,
+  );
+  router.get(
+    "/projects/:project_id/consolidated-sheet",
+    createParamsValidator(projectIdParamsSchema),
+    controller.consolidatedSheet,
+  );
+  router.post(
+    "/projects/:project_id/consolidate",
+    createParamsValidator(projectIdParamsSchema),
+    createBodyValidator(consolidateProjectBodySchema),
+    controller.consolidateProject,
+  );
+  router.post(
+    "/projects/:project_id/assessments/reminder",
+    createParamsValidator(projectIdParamsSchema),
+    createBodyValidator(assessmentReminderBodySchema),
+    controller.assessmentReminder,
   );
   router.get(
     "/progress-monitoring",

@@ -18,14 +18,24 @@ import { EXAMINER_ASSESSMENT_NOTIFICATION_EVENT } from "../../infrastructure/out
 import { appendScopedAudit } from "../coordinator/coordinator-audit.js";
 import { loadProjectAccess } from "../coordinator/project-access.js";
 import { acquireInstitutionLifecycleLock } from "../institution/institution-capacity.js";
+import {
+  assessmentPublishedLocked,
+  assessmentStateConflict,
+  assessmentValidationError,
+  assertAssessmentEditReason,
+  auditCriterionScores,
+  flipProjectToReapproval,
+  materialiseAssessmentStructureLock,
+  notifyCoordinatorsOfAssessment,
+  parseStoredCriterionScores,
+  translateAssessmentTriggerError,
+  validateCriterionScores,
+} from "./assessment-common.js";
 import type { AssessmentCriterionBody } from "./assessment-structure.schemas.js";
 import type { AssessmentStructureService } from "./assessment-structure.service.js";
+import type { StoredCriterionScore } from "./assessment.schemas.js";
+import { handleAssessmentSubmittedInTransaction } from "./consolidation-engine.js";
 import type { WorkspaceDependencies } from "./document.service.js";
-import {
-  storedCriterionScoresSchema,
-  type CriterionScoreInput,
-  type StoredCriterionScore,
-} from "./examiner-assessment.schemas.js";
 import type {
   ExaminerAssessmentResult,
   SaveExaminerAssessmentDraftCommand,
@@ -137,38 +147,6 @@ interface AssessmentContext {
   existing: AssessmentRow | null;
 }
 
-function validationError(field: string, message: string): AppError {
-  return new AppError(ERROR_CODES.VALIDATION_ERROR, message, [
-    { field, message },
-  ]);
-}
-
-function stateConflict(message: string): AppError {
-  return new AppError(ERROR_CODES.ASSESSMENT_STATE_CONFLICT, message);
-}
-
-function publishedLocked(): AppError {
-  return new AppError(
-    ERROR_CODES.BR_21_ASSESSMENT_LOCKED_POST_PUBLICATION,
-    "This project's results have been published; the assessment is locked (BR-21).",
-  );
-}
-
-/** Translates BR-21 trigger exceptions to clean errors (never 500). */
-function translateTriggerError(error: unknown): never {
-  const message = error instanceof Error ? error.message : "";
-  if (message.includes("PUBLICATION_LOCK_VIOLATION")) {
-    throw publishedLocked();
-  }
-  if (message.includes("mandatory edit_reason")) {
-    throw validationError(
-      "edit_reason",
-      "Editing a submitted assessment requires an edit_reason of 10–500 characters (FR-189).",
-    );
-  }
-  throw error;
-}
-
 export class ExaminerAssessmentService {
   private readonly deps: WorkspaceDependencies;
   private readonly assessmentStructureService: AssessmentStructureService;
@@ -243,14 +221,14 @@ export class ExaminerAssessmentService {
       project.lifecycle_status === ProjectLifecycleStatus.RESULTS_PUBLISHED ||
       project.lifecycle_status === ProjectLifecycleStatus.COMPLETED
     ) {
-      throw publishedLocked();
+      throw assessmentPublishedLocked();
     }
     if (
       project.lifecycle_status !== ProjectLifecycleStatus.FINAL_SUBMITTED &&
       project.lifecycle_status !== ProjectLifecycleStatus.UNDER_EXAMINATION &&
       project.lifecycle_status !== ProjectLifecycleStatus.RESULTS_APPROVED
     ) {
-      throw stateConflict(
+      throw assessmentStateConflict(
         "Examiner assessment requires a final-submitted project under examination.",
       );
     }
@@ -280,7 +258,7 @@ export class ExaminerAssessmentService {
       ]);
 
     if (existing?.status === AssessmentSubmissionStatus.PUBLISHED_LOCKED) {
-      throw publishedLocked();
+      throw assessmentPublishedLocked();
     }
     return {
       appointmentId,
@@ -338,64 +316,15 @@ export class ExaminerAssessmentService {
   }
 
   private parseStoredScores(value: unknown): StoredCriterionScore[] {
-    const parsed = storedCriterionScoresSchema.safeParse(value);
-    if (!parsed.success) {
-      // JSONB has no DB integrity; a row this service did not write
-      // fails closed rather than serialising unvalidated scores.
-      throw new AppError(
-        ERROR_CODES.SERVICE_UNAVAILABLE,
-        "The stored examiner assessment is invalid and cannot be read.",
-      );
-    }
-    return parsed.data;
+    return parseStoredCriterionScores(value, "examiner");
   }
 
-  /**
-   * Validates supplied scores against the component criteria and
-   * returns stored-form scores (structure order) + exact subtotal.
-   */
   private validateScores(
     field: "document_criterion_scores" | "defence_criterion_scores",
     criteria: AssessmentCriterionBody[],
-    inputs: CriterionScoreInput[],
+    inputs: Parameters<typeof validateCriterionScores>[2],
   ): { scores: StoredCriterionScore[]; subtotal: string } {
-    const byId = new Map(criteria.map((c) => [c.criterion_id, c]));
-    const awarded = new Map<string, StoredCriterionScore>();
-    for (const input of inputs) {
-      const criterion = byId.get(input.criterion_id);
-      if (criterion === undefined) {
-        throw validationError(
-          field,
-          `Unknown criterion_id "${input.criterion_id}" for this component; score against the current assessment structure (F-51).`,
-        );
-      }
-      if (
-        parseDecimalToTenThousandths(input.awarded_score) >
-        parseDecimalToTenThousandths(criterion.max_marks)
-      ) {
-        throw validationError(
-          field,
-          `Criterion "${input.criterion_id}" awarded_score ${input.awarded_score} exceeds its maximum ${criterion.max_marks}.`,
-        );
-      }
-      awarded.set(input.criterion_id, {
-        criterion_id: input.criterion_id,
-        awarded_score: normalizeDecimal4dp(input.awarded_score),
-        max_marks: normalizeDecimal4dp(criterion.max_marks),
-        comment: input.comment,
-      });
-    }
-    const scores = [...criteria]
-      .sort((a, b) => a.sequence_order - b.sequence_order)
-      .flatMap((criterion) => {
-        const score = awarded.get(criterion.criterion_id);
-        return score === undefined ? [] : [score];
-      });
-    const subtotalTenThousandths = scores.reduce(
-      (sum, score) => sum + parseDecimalToTenThousandths(score.awarded_score),
-      0,
-    );
-    return { scores, subtotal: formatTenThousandths(subtotalTenThousandths) };
+    return validateCriterionScores(field, criteria, inputs);
   }
 
   private assertComponentGates(
@@ -407,12 +336,12 @@ export class ExaminerAssessmentService {
       documentScores.length > 0 &&
       context.evaluatedFinalVersionId === null
     ) {
-      throw stateConflict(
+      throw assessmentStateConflict(
         "Document scores require the approved final submission version (FR-107/FR-178).",
       );
     }
     if (defenceScores.length > 0 && context.defenceStatus !== "COMPLETED") {
-      throw stateConflict(
+      throw assessmentStateConflict(
         "Defence scores can only be recorded after the coordinator marks the defence COMPLETED (F-49).",
       );
     }
@@ -468,23 +397,15 @@ export class ExaminerAssessmentService {
     if (row === null) return { status: AssessmentSubmissionStatus.PENDING };
     return {
       status: row.status,
-      document_criterion_scores: this.parseStoredScores(
-        row.document_criterion_scores_jsonb,
-      ).map((score) => ({
-        criterion_id: score.criterion_id,
-        awarded_score: score.awarded_score,
-        max_marks: score.max_marks,
-      })),
+      document_criterion_scores: auditCriterionScores(
+        this.parseStoredScores(row.document_criterion_scores_jsonb),
+      ),
       document_subtotal_score: normalizeDecimal4dp(
         row.document_subtotal_score.toString(),
       ),
-      defence_criterion_scores: this.parseStoredScores(
-        row.defence_criterion_scores_jsonb,
-      ).map((score) => ({
-        criterion_id: score.criterion_id,
-        awarded_score: score.awarded_score,
-        max_marks: score.max_marks,
-      })),
+      defence_criterion_scores: auditCriterionScores(
+        this.parseStoredScores(row.defence_criterion_scores_jsonb),
+      ),
       defence_subtotal_score: normalizeDecimal4dp(
         row.defence_subtotal_score.toString(),
       ),
@@ -527,7 +448,7 @@ export class ExaminerAssessmentService {
         select: ASSESSMENT_SELECT,
       });
     } catch (error) {
-      return translateTriggerError(error);
+      return translateAssessmentTriggerError(error, "FR-189");
     }
   }
 
@@ -547,7 +468,7 @@ export class ExaminerAssessmentService {
           existing.status !== AssessmentSubmissionStatus.PENDING &&
           existing.status !== AssessmentSubmissionStatus.DRAFT
         ) {
-          throw stateConflict(
+          throw assessmentStateConflict(
             "A submitted assessment is edited through the submit endpoint with an edit_reason (FR-189), not the draft endpoint.",
           );
         }
@@ -656,18 +577,11 @@ export class ExaminerAssessmentService {
         const isEdit =
           existing?.status === AssessmentSubmissionStatus.SUBMITTED;
 
-        if (isEdit && command.body.edit_reason === null) {
-          throw validationError(
-            "edit_reason",
-            "Editing a submitted assessment requires an edit_reason of 10–500 characters (FR-189).",
-          );
-        }
-        if (!isEdit && command.body.edit_reason !== null) {
-          throw validationError(
-            "edit_reason",
-            "edit_reason is only accepted when editing an already-submitted assessment (FR-189).",
-          );
-        }
+        assertAssessmentEditReason(
+          isEdit,
+          command.body.edit_reason,
+          "FR-189",
+        );
 
         const document = this.validateScores(
           "document_criterion_scores",
@@ -680,13 +594,13 @@ export class ExaminerAssessmentService {
           command.body.defence_criterion_scores,
         );
         if (document.scores.length !== context.documentCriteria.length) {
-          throw validationError(
+          throw assessmentValidationError(
             "document_criterion_scores",
             "Every document criterion must be scored before formal submission (FR-180/FR-187).",
           );
         }
         if (defence.scores.length !== context.defenceCriteria.length) {
-          throw validationError(
+          throw assessmentValidationError(
             "defence_criterion_scores",
             "Every defence criterion must be scored before formal submission (FR-187).",
           );
@@ -721,34 +635,39 @@ export class ExaminerAssessmentService {
           updated_at: now,
         });
 
-        // FR-177: first submission locks the structure; materialise
-        // is_locked now (effective lock already reads submitted rows).
-        await tx.assessment_structures.updateMany({
-          where: {
-            institution_id: command.institutionId,
-            programme_id: context.programmeId,
-            academic_session_id: context.academicSessionId,
-            is_locked: false,
-          },
-          data: { is_locked: true },
+        await materialiseAssessmentStructureLock(tx, {
+          institutionId: command.institutionId,
+          programmeId: context.programmeId,
+          academicSessionId: context.academicSessionId,
         });
 
-        // BR-NEW-03: the trigger flips APPROVED -> REAPPROVAL on
-        // the assessment UPDATE; assert the same transition here so
-        // the response/audit never depend on trigger visibility.
         let resultApprovalStatus = context.resultApprovalStatus;
         if (isEdit && wasApproved) {
-          await tx.projects.update({
-            where: { id: command.projectId },
-            data: {
-              result_approval_status:
-                ResultApprovalStatus.PENDING_COORDINATOR_REAPPROVAL,
-              updated_at: now,
-            },
-          });
-          resultApprovalStatus =
-            ResultApprovalStatus.PENDING_COORDINATOR_REAPPROVAL;
+          resultApprovalStatus = await flipProjectToReapproval(
+            tx,
+            command.projectId,
+            now,
+          );
         }
+        // F-58 (Step 6): the completing submission consolidates
+        // automatically (FR-202); an edit after consolidation
+        // invalidates it, an edit after approval recalculates into
+        // re-approval (BR-NEW-03).
+        resultApprovalStatus =
+          await handleAssessmentSubmittedInTransaction(
+            tx,
+            {
+              actor: command.actor,
+              auditAppend: this.deps.auditWriter.appendAuditRecord,
+              structureService: this.assessmentStructureService,
+            },
+            {
+              institutionId: command.institutionId,
+              projectId: command.projectId,
+              isEdit,
+              previousResultApprovalStatus: context.resultApprovalStatus,
+            },
+          );
 
         await appendScopedAudit(this.deps.auditWriter.appendAuditRecord, tx, {
           institutionId: command.institutionId,
@@ -773,7 +692,12 @@ export class ExaminerAssessmentService {
           isConfidentialAcademicPayload: true,
         });
 
-        await this.notifyCoordinators(tx, command, context, {
+        await notifyCoordinatorsOfAssessment(tx, {
+          institutionId: command.institutionId,
+          programmeId: context.programmeId,
+          academicSessionId: context.academicSessionId,
+          projectId: command.projectId,
+          eventType: EXAMINER_ASSESSMENT_NOTIFICATION_EVENT,
           action:
             isEdit && wasApproved
               ? "REAPPROVAL_REQUIRED"
@@ -792,73 +716,4 @@ export class ExaminerAssessmentService {
     );
   }
 
-  /**
-   * FR-188/FR-190 coordinator notification via outbox: summary +
-   * deep link only, no scores/feedback/edit reason (FR-248).
-   */
-  private async notifyCoordinators(
-    tx: Tx,
-    command: SubmitExaminerAssessmentCommand,
-    context: AssessmentContext,
-    input: { action: "SUBMITTED" | "EDITED" | "REAPPROVAL_REQUIRED" },
-  ): Promise<void> {
-    const appointments = await tx.coordinator_appointments.findMany({
-      where: {
-        institution_id: command.institutionId,
-        programme_id: context.programmeId,
-        academic_session_id: context.academicSessionId,
-        status: "ACTIVE",
-      },
-      select: { user_id: true },
-    });
-    const coordinatorIds = [...new Set(appointments.map((a) => a.user_id))];
-    if (coordinatorIds.length === 0) return;
-
-    const [institution, programme, session, users] = await Promise.all([
-      tx.institutions.findFirst({
-        where: { id: command.institutionId },
-        select: { name: true },
-      }),
-      tx.programmes.findFirst({
-        where: { id: context.programmeId, institution_id: command.institutionId },
-        select: { name: true, code: true },
-      }),
-      tx.academic_sessions.findFirst({
-        where: {
-          id: context.academicSessionId,
-          institution_id: command.institutionId,
-        },
-        select: { session_label: true },
-      }),
-      tx.users.findMany({
-        where: {
-          id: { in: coordinatorIds },
-          institution_id: command.institutionId,
-        },
-        select: { id: true, full_name: true, email: true },
-      }),
-    ]);
-    for (const user of users) {
-      await tx.transactional_outbox_events.create({
-        data: {
-          institution_id: command.institutionId,
-          event_type: EXAMINER_ASSESSMENT_NOTIFICATION_EVENT,
-          aggregate_type: "project",
-          aggregate_id: command.projectId,
-          payload_jsonb: {
-            institution_id: command.institutionId,
-            institution_name: institution?.name ?? "Clario institution",
-            email: user.email,
-            full_name: user.full_name,
-            programme_name: programme?.name ?? "Programme",
-            programme_code: programme?.code ?? "—",
-            academic_session_label: session?.session_label ?? "Session",
-            deep_link_path: `/coordinator/projects/${command.projectId}`,
-            project_id: command.projectId,
-            action: input.action,
-          } satisfies Prisma.InputJsonObject,
-        },
-      });
-    }
-  }
 }

@@ -1447,7 +1447,16 @@ describe("Slice 5 route classification (F-18, BR-25, Step 0 pins)", () => {
     // Slice 6 Step 4 (F-52–F-55): examiner assessment.
     "/api/v1/examiner/projects/123/assessment/draft",
     "/api/v1/examiner/projects/123/assessment/submit",
+    // Slice 6 Step 5 (F-56/F-39): supervisor assessment.
+    "/api/v1/supervisor/projects/123/assessments",
+    "/api/v1/supervisor/projects/123/students/456/assessment/draft",
+    "/api/v1/supervisor/projects/123/students/456/assessment/submit",
     "/api/v1/coordinator/late-penalties/123/override",
+    // Slice 6 Step 6 (F-57/F-58): monitoring + consolidation.
+    "/api/v1/coordinator/assessments/monitoring",
+    "/api/v1/coordinator/projects/123/consolidated-sheet",
+    "/api/v1/coordinator/projects/123/consolidate",
+    "/api/v1/coordinator/projects/123/assessments/reminder",
     "/api/v1/projects/123/milestones/456/submissions",
     "/api/v1/projects/123/submissions/456/review",
     "/api/v1/projects/123/submissions/456/discussions",

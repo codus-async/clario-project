@@ -4,11 +4,13 @@ import {
   AcademicOutcome,
   AcademicSessionStatus,
   AssessmentSubmissionStatus,
+  ConsolidationMethod,
   DefenceScheduleStatus,
   ExaminerAppointmentStatus,
   ProjectLifecycleStatus,
   ProjectType,
   ResultApprovalStatus,
+  RoundingMode,
 } from "../enums/contracts.js";
 import {
   ASSESSMENT_MAX_CRITERIA_PER_COMPONENT,
@@ -379,4 +381,391 @@ export const examinerAssessmentDtoSchema = z.strictObject({
 });
 export type ExaminerAssessmentDto = z.infer<
   typeof examinerAssessmentDtoSchema
+>;
+
+/**
+ * Slice 6 Step 5 supervisor performance assessment contracts
+ * (F-56/F-39, FR-129–FR-132, FR-193–FR-198, BR-17/BR-18/BR-21).
+ * Per-student by construction: an individual project carries one
+ * sheet, a group project one sheet per ACTIVE member, each with
+ * its own criterion scores/feedback/total (F-39). Examiner scores,
+ * late penalties and co-member sheets never serialise to anyone
+ * else (BR-17/FR-121); the supervisor sees only their own sheets
+ * for the project. Scores are exact NUMERIC(10,4) strings; the
+ * total is computed server-side in integer ten-thousandths and
+ * client totals are rejected by the strict boundary schemas.
+ */
+/** F-56 qualitative feedback bounds (spec §D validations). */
+export const SUPERVISOR_FEEDBACK_MIN_LENGTH = 15;
+export const SUPERVISOR_FEEDBACK_MAX_LENGTH = 3_000;
+export const SUPERVISOR_CRITERION_COMMENT_MAX_LENGTH = 2_000;
+
+export const supervisorCriterionScoreDtoSchema = z.strictObject({
+  criterion_id: z.string().min(1).max(64),
+  awarded_score: assessmentMarksSchema,
+  max_marks: assessmentMarksSchema,
+  comment: z
+    .string()
+    .max(SUPERVISOR_CRITERION_COMMENT_MAX_LENGTH)
+    .nullable(),
+});
+export type SupervisorCriterionScoreDto = z.infer<
+  typeof supervisorCriterionScoreDtoSchema
+>;
+
+/**
+ * Supervisor-facing rubric subset (FR-193/FR-198): supervisor
+ * criteria/maximum + optional due date only. Examiner criteria,
+ * consolidation/rounding internals and grade bands are absent
+ * (BR-17 independence).
+ */
+export const supervisorAssessmentStructureDtoSchema = z.strictObject({
+  is_configured: z.boolean(),
+  is_locked: z.boolean(),
+  supervisor_max_marks: assessmentMarksSchema,
+  supervisor_criteria: z
+    .array(examinerCriterionDtoSchema)
+    .min(1)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+  /** Optional OD-07 due date; overdue is flagged, never a hard block. */
+  supervisor_assessment_due_utc: isoDateTimeUtcSchema.nullable(),
+});
+export type SupervisorAssessmentStructureDto = z.infer<
+  typeof supervisorAssessmentStructureDtoSchema
+>;
+
+/**
+ * One student's sheet. `assessment_id`/`supervisor_user_id`/
+ * `updated_at` are null until first draft/submit (the sheet is
+ * generated per student on read, FR-129, without a write).
+ * `supervisor_user_id` records who last scored; after reassignment
+ * the ACTIVE supervisor inherits the sheet (decision 14).
+ */
+export const supervisorAssessmentDtoSchema = z.strictObject({
+  assessment_id: z.uuid().nullable(),
+  project_id: z.uuid(),
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  student_full_name: z.string().min(1),
+  matriculation_number: z.string().min(1),
+  is_designated_submitter: z.boolean(),
+  supervisor_user_id: z.uuid().nullable(),
+  status: examinerAssessmentStatusSchema,
+  criterion_scores: z
+    .array(supervisorCriterionScoreDtoSchema)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+  supervisor_total_score: assessmentMarksSchema,
+  supervisor_max_marks: assessmentMarksSchema,
+  qualitative_feedback: z
+    .string()
+    .max(SUPERVISOR_FEEDBACK_MAX_LENGTH)
+    .nullable(),
+  revision_number: z.number().int().min(1),
+  edit_reason: z
+    .string()
+    .max(ASSESSMENT_EDIT_REASON_MAX_LENGTH)
+    .nullable(),
+  result_approval_status: z.enum(ResultApprovalStatus),
+  submitted_at: isoDateTimeUtcSchema.nullable(),
+  last_edited_at: isoDateTimeUtcSchema.nullable(),
+  updated_at: isoDateTimeUtcSchema.nullable(),
+});
+export type SupervisorAssessmentDto = z.infer<
+  typeof supervisorAssessmentDtoSchema
+>;
+
+/** `GET /supervisor/projects/{id}/assessments` (FR-129/FR-194). */
+export const supervisorAssessmentsDtoSchema = z.strictObject({
+  project_id: z.uuid(),
+  project_type: examinerProjectTypeSchema,
+  lifecycle_status: examinerProjectLifecycleStatusSchema,
+  result_approval_status: z.enum(ResultApprovalStatus),
+  assessment_structure: supervisorAssessmentStructureDtoSchema,
+  student_count: z.number().int().min(0),
+  submitted_count: z.number().int().min(0),
+  /** Due date passed with sheets outstanding (FR-198; Step 6 monitoring). */
+  is_overdue: z.boolean(),
+  assessments: z.array(supervisorAssessmentDtoSchema),
+});
+export type SupervisorAssessmentsDto = z.infer<
+  typeof supervisorAssessmentsDtoSchema
+>;
+
+/**
+ * Slice 6 Step 6 assessment completion monitoring + consolidation
+ * contracts (F-57/F-58, FR-199–FR-203, BR-20/BR-NEW-02). Coordinator
+ * scope only: scores and submitted-sheet feedback serialise here and
+ * nowhere else before publication (IA/PA PEP-denied, BR-17/BR-25).
+ * Marks are exact NUMERIC(10,4) strings; `final_rounded_score` is
+ * the NUMERIC(10,2) stored final (2dp string). Consolidation is
+ * arithmetic mean only (decision 15); the exact mean is carried as
+ * an integer ten-thousandth numerator over the examiner count, so
+ * non-terminating means never pass through a float or a premature
+ * 4dp rounding before the final rounding step (NFR-DOM).
+ */
+export const assessmentReadinessStatusSchema = z.enum([
+  "AWAITING_ASSESSMENTS",
+  "READY_FOR_CONSOLIDATION",
+  "CONSOLIDATED_PENDING_APPROVAL",
+  "PENDING_COORDINATOR_REAPPROVAL",
+  "APPROVED_READY_FOR_PUBLICATION",
+  "PUBLISHED",
+]);
+export type AssessmentReadinessStatus = z.infer<
+  typeof assessmentReadinessStatusSchema
+>;
+
+/** NUMERIC(10,2) final score string, e.g. "85.00". */
+export const finalRoundedScoreSchema = z
+  .string()
+  .regex(/^\d+\.\d{2}$/)
+  .refine((value) => Number(value.replace(".", "")) <= 100_000, {
+    message: "Must be at most 1000.00.",
+  });
+
+export const monitoringExaminerDtoSchema = z.strictObject({
+  appointment_id: z.uuid(),
+  examiner_user_id: z.uuid(),
+  examiner_full_name: z.string().min(1),
+  assessment_status: examinerAssessmentStatusSchema,
+  /** Coordinator-only; null until submitted (FR-199/FR-200). */
+  document_subtotal_score: assessmentMarksSchema.nullable(),
+  defence_subtotal_score: assessmentMarksSchema.nullable(),
+  examiner_total_score: assessmentMarksSchema.nullable(),
+  submitted_at: isoDateTimeUtcSchema.nullable(),
+});
+export type MonitoringExaminerDto = z.infer<
+  typeof monitoringExaminerDtoSchema
+>;
+
+export const monitoringStudentDtoSchema = z.strictObject({
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  full_name: z.string().min(1),
+  matriculation_number: z.string().min(1),
+  is_designated_submitter: z.boolean(),
+  supervisor_assessment_status: examinerAssessmentStatusSchema,
+  /** Coordinator-only; null until submitted (F-39). */
+  supervisor_total_score: assessmentMarksSchema.nullable(),
+  consolidated_result: z
+    .strictObject({
+      final_rounded_score: finalRoundedScoreSchema,
+      letter_grade: z.string().min(1).max(10),
+      academic_outcome: z.enum(AcademicOutcome),
+    })
+    .nullable(),
+});
+export type MonitoringStudentDto = z.infer<typeof monitoringStudentDtoSchema>;
+
+export const assessmentMonitoringProjectDtoSchema = z.strictObject({
+  project_id: z.uuid(),
+  project_type: examinerProjectTypeSchema,
+  group_id: z.uuid().nullable(),
+  group_code: z.string().min(1).nullable(),
+  approved_topic_title: z.string().min(1).max(300).nullable(),
+  lifecycle_status: examinerProjectLifecycleStatusSchema,
+  result_approval_status: z.enum(ResultApprovalStatus),
+  readiness_status: assessmentReadinessStatusSchema,
+  assigned_supervisor_user_id: z.uuid().nullable(),
+  assigned_supervisor_name: z.string().min(1).nullable(),
+  required_examiner_count: z.number().int().min(1),
+  appointed_examiner_count: z.number().int().min(0),
+  submitted_examiner_count: z.number().int().min(0),
+  pending_examiner_count: z.number().int().min(0),
+  examiners: z.array(monitoringExaminerDtoSchema),
+  student_count: z.number().int().min(0),
+  supervisor_submitted_count: z.number().int().min(0),
+  supervisor_pending_count: z.number().int().min(0),
+  students: z.array(monitoringStudentDtoSchema),
+  supervisor_assessment_due_utc: isoDateTimeUtcSchema.nullable(),
+  /** Due date passed with supervisor sheets outstanding (FR-198). */
+  is_supervisor_overdue: z.boolean(),
+  is_complete: z.boolean(),
+  consolidated_student_count: z.number().int().min(0),
+});
+export type AssessmentMonitoringProjectDto = z.infer<
+  typeof assessmentMonitoringProjectDtoSchema
+>;
+
+/** `GET /coordinator/assessments/monitoring` (FR-199/FR-201). */
+export const assessmentMonitoringDtoSchema = z.strictObject({
+  programme_id: z.uuid(),
+  programme_name: z.string().min(1),
+  programme_code: z.string().min(1),
+  academic_session_id: z.uuid(),
+  academic_session_label: z.string().min(1),
+  academic_session_status: examinerAcademicSessionStatusSchema,
+  supervisor_assessment_due_utc: isoDateTimeUtcSchema.nullable(),
+  aggregates: z.strictObject({
+    total_projects: z.number().int().min(0),
+    awaiting_assessments: z.number().int().min(0),
+    ready_for_consolidation: z.number().int().min(0),
+    consolidated_pending_approval: z.number().int().min(0),
+    pending_coordinator_reapproval: z.number().int().min(0),
+    approved_unpublished: z.number().int().min(0),
+    published: z.number().int().min(0),
+    incomplete_examiner_projects: z.number().int().min(0),
+    incomplete_supervisor_projects: z.number().int().min(0),
+    overdue_supervisor_projects: z.number().int().min(0),
+    no_examiners_appointed_projects: z.number().int().min(0),
+  }),
+  items: z.array(assessmentMonitoringProjectDtoSchema),
+  next_cursor: z.uuid().nullable(),
+  has_more: z.boolean(),
+  limit: z.number().int().min(1),
+  filtered_total: z.number().int().min(0),
+});
+export type AssessmentMonitoringDto = z.infer<
+  typeof assessmentMonitoringDtoSchema
+>;
+
+export const consolidatedExaminerSheetDtoSchema = z.strictObject({
+  appointment_id: z.uuid(),
+  assessment_id: z.uuid().nullable(),
+  examiner_user_id: z.uuid(),
+  examiner_full_name: z.string().min(1),
+  status: examinerAssessmentStatusSchema,
+  document_criterion_scores: z.array(examinerCriterionScoreDtoSchema),
+  document_subtotal_score: assessmentMarksSchema.nullable(),
+  defence_criterion_scores: z.array(examinerCriterionScoreDtoSchema),
+  defence_subtotal_score: assessmentMarksSchema.nullable(),
+  examiner_total_score: assessmentMarksSchema.nullable(),
+  formal_examination_feedback: z
+    .string()
+    .max(EXAMINER_FEEDBACK_MAX_LENGTH)
+    .nullable(),
+  revision_number: z.number().int().min(1),
+  edit_reason: z.string().max(ASSESSMENT_EDIT_REASON_MAX_LENGTH).nullable(),
+  submitted_at: isoDateTimeUtcSchema.nullable(),
+  last_edited_at: isoDateTimeUtcSchema.nullable(),
+});
+export type ConsolidatedExaminerSheetDto = z.infer<
+  typeof consolidatedExaminerSheetDtoSchema
+>;
+
+export const consolidatedSupervisorSheetDtoSchema = z.strictObject({
+  assessment_id: z.uuid().nullable(),
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  student_full_name: z.string().min(1),
+  matriculation_number: z.string().min(1),
+  supervisor_user_id: z.uuid().nullable(),
+  supervisor_full_name: z.string().min(1).nullable(),
+  status: examinerAssessmentStatusSchema,
+  criterion_scores: z.array(supervisorCriterionScoreDtoSchema),
+  supervisor_total_score: assessmentMarksSchema.nullable(),
+  qualitative_feedback: z.string().max(SUPERVISOR_FEEDBACK_MAX_LENGTH).nullable(),
+  revision_number: z.number().int().min(1),
+  edit_reason: z.string().max(ASSESSMENT_EDIT_REASON_MAX_LENGTH).nullable(),
+  submitted_at: isoDateTimeUtcSchema.nullable(),
+  last_edited_at: isoDateTimeUtcSchema.nullable(),
+});
+export type ConsolidatedSupervisorSheetDto = z.infer<
+  typeof consolidatedSupervisorSheetDtoSchema
+>;
+
+export const consolidatedLatePenaltyDtoSchema = z.strictObject({
+  penalty_id: z.uuid(),
+  submission_version_id: z.uuid(),
+  milestone_id: z.uuid(),
+  milestone_title: z.string().min(1),
+  milestone_type: z.string().min(1),
+  version_number: z.number().int().min(1),
+  calculated_penalty_marks: assessmentMarksSchema,
+  overridden_penalty_marks: assessmentMarksSchema.nullable(),
+  effective_penalty_marks: assessmentMarksSchema,
+  override_status: z.enum(["ACTIVE", "OVERRIDDEN", "WAIVED"]),
+  /** One penalty per milestone counts: approved version, else latest. */
+  counted_in_consolidation: z.boolean(),
+});
+export type ConsolidatedLatePenaltyDto = z.infer<
+  typeof consolidatedLatePenaltyDtoSchema
+>;
+
+export const coordinatorConsolidatedResultDtoSchema = z.strictObject({
+  consolidated_result_id: z.uuid(),
+  student_registration_id: z.uuid(),
+  student_user_id: z.uuid(),
+  student_full_name: z.string().min(1),
+  matriculation_number: z.string().min(1),
+  consolidated_examiner_document_score: assessmentMarksSchema,
+  consolidated_examiner_defence_score: assessmentMarksSchema,
+  consolidated_examiner_total_score: assessmentMarksSchema,
+  individual_supervisor_score: assessmentMarksSchema,
+  gross_score: assessmentMarksSchema,
+  effective_late_penalty: assessmentMarksSchema,
+  net_unrounded_score: assessmentMarksSchema,
+  final_rounded_score: finalRoundedScoreSchema,
+  letter_grade: z.string().min(1).max(10),
+  academic_outcome: z.enum(AcademicOutcome),
+  consolidation_method: z.enum(ConsolidationMethod),
+  final_rounding_mode: z.enum(RoundingMode),
+  is_published: z.boolean(),
+  consolidated_at: isoDateTimeUtcSchema,
+  updated_at: isoDateTimeUtcSchema,
+});
+export type CoordinatorConsolidatedResultDto = z.infer<
+  typeof coordinatorConsolidatedResultDtoSchema
+>;
+
+/**
+ * `GET /coordinator/projects/{id}/consolidated-sheet` and the
+ * `POST .../consolidate` refresh response (FR-200/FR-202/FR-203).
+ */
+export const consolidatedSheetDtoSchema = z.strictObject({
+  project_id: z.uuid(),
+  project_type: examinerProjectTypeSchema,
+  group_id: z.uuid().nullable(),
+  group_code: z.string().min(1).nullable(),
+  approved_topic_title: z.string().min(1).max(300).nullable(),
+  lifecycle_status: examinerProjectLifecycleStatusSchema,
+  result_approval_status: z.enum(ResultApprovalStatus),
+  readiness_status: assessmentReadinessStatusSchema,
+  is_complete: z.boolean(),
+  required_examiner_count: z.number().int().min(1),
+  appointed_examiner_count: z.number().int().min(0),
+  submitted_examiner_count: z.number().int().min(0),
+  student_count: z.number().int().min(0),
+  supervisor_submitted_count: z.number().int().min(0),
+  supervisor_assessment_due_utc: isoDateTimeUtcSchema.nullable(),
+  is_supervisor_overdue: z.boolean(),
+  assessment_structure: z.strictObject({
+    is_configured: z.boolean(),
+    is_locked: z.boolean(),
+    total_max_marks: assessmentMarksSchema,
+    supervisor_max_marks: assessmentMarksSchema,
+    examiner_document_max_marks: assessmentMarksSchema,
+    examiner_defence_max_marks: assessmentMarksSchema,
+    pass_mark_threshold: assessmentMarksSchema,
+    examiner_consolidation_method: z.enum(ConsolidationMethod),
+    final_rounding_mode: z.enum(RoundingMode),
+    grade_scale_bands: z.array(examinerGradeBandDtoSchema),
+  }),
+  examiner_sheets: z.array(consolidatedExaminerSheetDtoSchema),
+  supervisor_sheets: z.array(consolidatedSupervisorSheetDtoSchema),
+  late_penalties: z.array(consolidatedLatePenaltyDtoSchema),
+  effective_late_penalty_total: assessmentMarksSchema,
+  /** Null until consolidation has run for every student. */
+  consolidated_examiner_document_score: assessmentMarksSchema.nullable(),
+  consolidated_examiner_defence_score: assessmentMarksSchema.nullable(),
+  consolidated_examiner_total_score: assessmentMarksSchema.nullable(),
+  results: z.array(coordinatorConsolidatedResultDtoSchema),
+  missing: z.strictObject({
+    examiner_user_ids: z.array(z.uuid()),
+    examiners_short_of_required: z.number().int().min(0),
+    student_registration_ids: z.array(z.uuid()),
+  }),
+});
+export type ConsolidatedSheetDto = z.infer<typeof consolidatedSheetDtoSchema>;
+
+/** `POST /coordinator/projects/{id}/assessments/reminder` (FR-201). */
+export const assessmentReminderResultDtoSchema = z.strictObject({
+  project_id: z.uuid(),
+  recipient_type: z.enum(["EXAMINER", "SUPERVISOR"]),
+  recipient_user_id: z.uuid(),
+  outstanding_count: z.number().int().min(1),
+  reminder_sent: z.literal(true),
+});
+export type AssessmentReminderResultDto = z.infer<
+  typeof assessmentReminderResultDtoSchema
 >;

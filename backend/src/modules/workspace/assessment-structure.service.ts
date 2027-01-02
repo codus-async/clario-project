@@ -27,11 +27,13 @@ import {
 import type {
   AssessmentStructureWire,
   ExaminerAssessmentStructureWire,
+  SupervisorAssessmentStructureWire,
   GetAssessmentStructureCommand,
   UpdateAssessmentStructureCommand,
 } from "./assessment-structure.types.js";
 import type { WorkspaceDependencies } from "./document.service.js";
-import { storedCriterionScoresSchema } from "./examiner-assessment.schemas.js";
+import { criterionScoresConform } from "./assessment-common.js";
+import { storedCriterionScoresSchema } from "./assessment.schemas.js";
 import {
   formatTenThousandths,
   normalizeDecimal4dp,
@@ -57,9 +59,9 @@ type Tx = Prisma.TransactionClient;
  * materialised on the row when first observed, GET reports the
  * effective lock even before materialisation, and a differing PUT
  * is rejected 409 ASSESSMENT_STRUCTURE_LOCKED (AC-F51-03). Before
- * any submission, edits are allowed; drafts scored against changed
- * criteria are invalidated by the assessment steps (Steps 4–5, no
- * assessments exist yet). An identical PUT while locked stays a
+ * any submission, edits are allowed; examiner (Step 4) and
+ * supervisor (Step 5) drafts scored against changed criteria are
+ * invalidated in the PUT transaction (decision 3). An identical PUT while locked stays a
  * no-op success.
  *
  * CLOSED sessions stay writable under the narrow examination/
@@ -132,9 +134,19 @@ const DEFAULT_BANDS: GradeScaleBandBody[] = [
 ];
 
 export class AssessmentStructureService {
-  private readonly deps: WorkspaceDependencies;
+  // Narrowed to the two ports actually used so the coordinator
+  // module (F-57/F-58) can construct it from its own dependencies.
+  private readonly deps: Pick<
+    WorkspaceDependencies,
+    "runInTenantTransaction" | "auditWriter"
+  >;
 
-  constructor(options: { dependencies: WorkspaceDependencies }) {
+  constructor(options: {
+    dependencies: Pick<
+      WorkspaceDependencies,
+      "runInTenantTransaction" | "auditWriter"
+    >;
+  }) {
     this.deps = options.dependencies;
   }
 
@@ -242,7 +254,14 @@ export class AssessmentStructureService {
   }
 
   private structureWire(
-    scope: CoordinatorScope,
+    scope: {
+      programmeId: string;
+      programmeName: string;
+      programmeCode: string;
+      academicSessionId: string;
+      academicSessionLabel: string;
+      academicSessionStatus: CoordinatorScope["academicSessionStatus"];
+    },
     row: StructureRow | null,
     effectivelyLocked: boolean,
   ): AssessmentStructureWire {
@@ -403,6 +422,89 @@ export class AssessmentStructureService {
     };
   }
 
+  /**
+   * F-56 supervisor rubric subset for one Programme+Session, read
+   * inside the caller's tenant transaction (the supervisor
+   * assessment service has already authorised the ACTIVE
+   * supervision history). Unconfigured scopes read the approved
+   * defaults; examiner criteria/maxima are never included
+   * (BR-17 blindness). The optional due date (OD-07/FR-198) is
+   * carried for overdue flagging, never as a hard block.
+   */
+  async getSupervisorStructure(
+    tx: Tx,
+    scope: {
+      institutionId: string;
+      programmeId: string;
+      academicSessionId: string;
+    },
+  ): Promise<SupervisorAssessmentStructureWire> {
+    const row = await tx.assessment_structures.findFirst({
+      where: {
+        institution_id: scope.institutionId,
+        programme_id: scope.programmeId,
+        academic_session_id: scope.academicSessionId,
+      },
+      select: STRUCTURE_SELECT,
+    });
+    const locked =
+      (row?.is_locked ?? false) ||
+      (await this.hasSubmittedAssessment(tx, scope));
+    const defaults = ASSESSMENT_STRUCTURE_DEFAULTS;
+    return {
+      is_configured: row !== null,
+      is_locked: locked,
+      supervisor_max_marks:
+        row === null
+          ? defaults.supervisorMaxMarks
+          : normalizeDecimal4dp(row.supervisor_max_marks.toString()),
+      supervisor_criteria:
+        row === null
+          ? defaultCriterion(
+              "supervisor-performance",
+              "Supervisor performance",
+              defaults.supervisorMaxMarks,
+            )
+          : this.parseCriteria(row.supervisor_criteria_jsonb),
+      supervisor_assessment_due_utc:
+        row?.supervisor_assessment_due_utc?.toISOString() ?? null,
+    };
+  }
+
+  /**
+   * F-57/F-58 full structure for one Programme+Session, read inside
+   * the caller's tenant transaction (the monitoring/consolidation
+   * service has already authorised the coordinator scope, or an
+   * assessment submit hook is consolidating in-transaction).
+   * Unconfigured scopes read the approved defaults, exactly like
+   * the coordinator surface.
+   */
+  async getFullStructure(
+    tx: Tx,
+    scope: {
+      institutionId: string;
+      programmeId: string;
+      programmeName: string;
+      programmeCode: string;
+      academicSessionId: string;
+      academicSessionLabel: string;
+      academicSessionStatus: CoordinatorScope["academicSessionStatus"];
+    },
+  ): Promise<AssessmentStructureWire> {
+    const row = await tx.assessment_structures.findFirst({
+      where: {
+        institution_id: scope.institutionId,
+        programme_id: scope.programmeId,
+        academic_session_id: scope.academicSessionId,
+      },
+      select: STRUCTURE_SELECT,
+    });
+    const locked =
+      (row?.is_locked ?? false) ||
+      (await this.hasSubmittedAssessment(tx, scope));
+    return this.structureWire(scope, row, locked);
+  }
+
   /** `GET /coordinator/assessment-structure` (FR-172). */
   async getStructure(
     command: GetAssessmentStructureCommand,
@@ -559,6 +661,9 @@ export class AssessmentStructureService {
         const invalidatedDraftCount = locked
           ? 0
           : await this.invalidateExaminerDrafts(tx, scope, next);
+        const invalidatedSupervisorDraftCount = locked
+          ? 0
+          : await this.invalidateSupervisorDrafts(tx, scope, next);
         await appendScopedAudit(this.deps.auditWriter.appendAuditRecord, tx, {
           institutionId: scope.institutionId,
           programmeId: scope.programmeId,
@@ -571,6 +676,8 @@ export class AssessmentStructureService {
           resultingState: {
             ...this.snapshot(resulting),
             invalidated_examiner_draft_count: invalidatedDraftCount,
+            invalidated_supervisor_draft_count:
+              invalidatedSupervisorDraftCount,
           },
           isConfidentialAcademicPayload: true,
         });
@@ -617,26 +724,7 @@ export class AssessmentStructureService {
         formal_examination_feedback: true,
       },
     });
-    const conforms = (
-      value: unknown,
-      criteria: AssessmentCriterionBody[],
-    ): boolean => {
-      const parsed = storedCriterionScoresSchema.safeParse(value);
-      if (!parsed.success) return false;
-      const maxById = new Map(
-        criteria.map((c) => [
-          c.criterion_id,
-          parseDecimalToTenThousandths(c.max_marks),
-        ]),
-      );
-      return parsed.data.every((score) => {
-        const max = maxById.get(score.criterion_id);
-        return (
-          max !== undefined &&
-          parseDecimalToTenThousandths(score.awarded_score) <= max
-        );
-      });
-    };
+    const conforms = criterionScoresConform;
     let invalidated = 0;
     for (const draft of drafts) {
       const documentOk = conforms(
@@ -684,6 +772,62 @@ export class AssessmentStructureService {
             draft.formal_examination_feedback === null
               ? "PENDING"
               : "DRAFT",
+          updated_at: new Date(),
+        },
+      });
+      invalidated += 1;
+    }
+    return invalidated;
+  }
+  /**
+   * Decision 3 (Step 5): a pre-submission structure edit also
+   * invalidates supervisor drafts scored against changed
+   * criteria — the Step 4 examiner rule applied per student
+   * sheet (F-39). A sheet whose stored scores reference a removed
+   * criterion or exceed a lowered criterion max is cleared
+   * (scores + total); qualitative feedback survives. Status falls
+   * back to PENDING when nothing scored remains. Published
+   * projects are excluded (BR-21 trigger); submitted assessments
+   * cannot exist here because submission locks the structure.
+   */
+  private async invalidateSupervisorDrafts(
+    tx: Tx,
+    scope: CoordinatorScope,
+    next: { supervisor_criteria: AssessmentCriterionBody[] },
+  ): Promise<number> {
+    const drafts = await tx.supervisor_assessments.findMany({
+      where: {
+        institution_id: scope.institutionId,
+        status: { in: ["PENDING", "DRAFT"] },
+        projects: {
+          programme_id: scope.programmeId,
+          academic_session_id: scope.academicSessionId,
+          result_approval_status: { not: "PUBLISHED" },
+        },
+      },
+      select: {
+        id: true,
+        criterion_scores_jsonb: true,
+        qualitative_feedback: true,
+      },
+    });
+    let invalidated = 0;
+    for (const draft of drafts) {
+      if (
+        criterionScoresConform(
+          draft.criterion_scores_jsonb,
+          next.supervisor_criteria,
+        )
+      ) {
+        continue;
+      }
+      await tx.supervisor_assessments.update({
+        where: { id: draft.id },
+        data: {
+          criterion_scores_jsonb: [],
+          supervisor_total_score: "0.0000",
+          status:
+            draft.qualitative_feedback === null ? "PENDING" : "DRAFT",
           updated_at: new Date(),
         },
       });

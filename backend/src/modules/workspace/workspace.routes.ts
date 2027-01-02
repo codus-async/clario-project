@@ -7,6 +7,8 @@ import {
 import { createDocumentUploadMiddleware } from "../../infrastructure/storage/document-upload.js";
 import {
   examinerProjectParamsSchema,
+  supervisorProjectParamsSchema,
+  supervisorStudentAssessmentParamsSchema,
   listExaminerProjectsQuerySchema,
   coordinatorExtensionParamsSchema,
   coordinatorLatePenaltyParamsSchema,
@@ -270,6 +272,38 @@ export function createExaminerMaterialRouter(
     "/projects/:project_id/assessment/submit",
     createParamsValidator(examinerProjectParamsSchema),
     controller.submitExaminerAssessment,
+  );
+  return router;
+}
+
+/**
+ * Supervisor performance assessment routes (F-56/F-39, Slice 6
+ * Step 5), mounted at `/api/v1/supervisor` alongside the dashboard
+ * router. The prefix is PEP-confidential (classified Slice 4
+ * Step 0), so IA/PA are denied before any handler; the service
+ * re-checks the ACTIVE supervision history on every request
+ * (SEC-12, decision 14) and the serializers are blindness-pinned
+ * (BR-17). Per-student sheets only (F-39); no other mutation
+ * exists.
+ */
+export function createSupervisorAssessmentRouter(
+  controller: WorkspaceController,
+): Router {
+  const router: Router = Router();
+  router.get(
+    "/projects/:project_id/assessments",
+    createParamsValidator(supervisorProjectParamsSchema),
+    controller.getSupervisorAssessments,
+  );
+  router.put(
+    "/projects/:project_id/students/:student_user_id/assessment/draft",
+    createParamsValidator(supervisorStudentAssessmentParamsSchema),
+    controller.saveSupervisorAssessmentDraft,
+  );
+  router.post(
+    "/projects/:project_id/students/:student_user_id/assessment/submit",
+    createParamsValidator(supervisorStudentAssessmentParamsSchema),
+    controller.submitSupervisorAssessment,
   );
   return router;
 }
