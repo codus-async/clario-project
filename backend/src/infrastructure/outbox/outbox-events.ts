@@ -202,3 +202,11 @@ export const RESULT_CONSOLIDATION_NOTIFICATION_EVENT =
  */
 export const ASSESSMENT_REMINDER_NOTIFICATION_EVENT =
   "ASSESSMENT_REMINDER_NOTIFICATION";
+
+/**
+ * Results published (F-60, FR-211): notify each student that their
+ * result breakdown is available. Summary + deep link only — never
+ * scores, grades, outcome or feedback (FR-248, BR-25).
+ */
+export const RESULT_PUBLICATION_NOTIFICATION_EVENT =
+  "RESULT_PUBLICATION_NOTIFICATION";

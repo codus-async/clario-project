@@ -37,6 +37,11 @@ import type { AssessmentStructureService } from "./assessment-structure.service.
 import type { ExaminerMaterialService } from "./examiner-material.service.js";
 import type { ExaminerAssessmentService } from "./examiner-assessment.service.js";
 import type { SupervisorAssessmentService } from "./supervisor-assessment.service.js";
+import type { StudentResultService } from "./student-result.service.js";
+import {
+  studentProjectParamsSchema,
+  type StudentProjectParams,
+} from "./student-result.schemas.js";
 import {
   saveSupervisorAssessmentDraftBodySchema,
   submitSupervisorAssessmentBodySchema,
@@ -134,6 +139,7 @@ function requireWorkspaceActor(req: Request): WorkspaceCommandBase {
 export {
   supervisorProjectParamsSchema,
   supervisorStudentAssessmentParamsSchema,
+  studentProjectParamsSchema,
   examinerProjectParamsSchema,
   listExaminerProjectsQuerySchema,
   coordinatorExtensionParamsSchema,
@@ -183,6 +189,8 @@ export interface WorkspaceController {
   getSupervisorAssessments: RequestHandler;
   saveSupervisorAssessmentDraft: RequestHandler;
   submitSupervisorAssessment: RequestHandler;
+  getStudentResultBreakdown: RequestHandler;
+  getStudentCompletionStatus: RequestHandler;
 }
 
 /** Mandatory idempotency token (DAT-05): either documented header name. */
@@ -256,6 +264,7 @@ export function createWorkspaceController(deps: {
   examinerMaterialService: ExaminerMaterialService;
   examinerAssessmentService: ExaminerAssessmentService;
   supervisorAssessmentService: SupervisorAssessmentService;
+  studentResultService: StudentResultService;
 }): WorkspaceController {
   const downloadDocument: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -770,6 +779,32 @@ export function createWorkspaceController(deps: {
     );
   };
 
+  /** `GET /student/projects/{id}/result-breakdown` (F-61, FR-213). */
+  const getStudentResultBreakdown: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id } =
+      getValidatedParams<StudentProjectParams>(req);
+    res.status(200).json(
+      await deps.studentResultService.resultBreakdown({
+        ...command,
+        projectId: project_id,
+      }),
+    );
+  };
+
+  /** `GET /student/projects/{id}/completion-status` (F-62, FR-216). */
+  const getStudentCompletionStatus: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id } =
+      getValidatedParams<StudentProjectParams>(req);
+    res.status(200).json(
+      await deps.studentResultService.completionStatus({
+        ...command,
+        projectId: project_id,
+      }),
+    );
+  };
+
   return {
     downloadDocument,
     submitSubmission,
@@ -802,5 +837,7 @@ export function createWorkspaceController(deps: {
     getSupervisorAssessments,
     saveSupervisorAssessmentDraft,
     submitSupervisorAssessment,
+    getStudentResultBreakdown,
+    getStudentCompletionStatus,
   };
 }

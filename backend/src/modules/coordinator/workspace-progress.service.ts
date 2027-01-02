@@ -895,6 +895,24 @@ export class WorkspaceProgressService {
             updated_at: true,
           },
         });
+        // F-61: own published result summary, student viewer only.
+        const ownResult =
+          access.studentRegistrationId === null
+            ? null
+            : await tx.consolidated_student_results.findFirst({
+                where: {
+                  institution_id: command.institutionId,
+                  project_id: command.projectId,
+                  student_registration_id: access.studentRegistrationId,
+                  is_published: true,
+                },
+                select: {
+                  final_rounded_score: true,
+                  letter_grade: true,
+                  academic_outcome: true,
+                  published_at: true,
+                },
+              });
         return {
           project_id: summary.project_id,
           institution_id: command.institutionId,
@@ -947,7 +965,21 @@ export class WorkspaceProgressService {
                   [],
                   { redactVenueAndInstructions: metadataOnly },
                 ),
-          published_result: null,
+          published_result:
+            ownResult === null || ownResult.published_at === null
+              ? null
+              : {
+                  final_rounded_score: Number(
+                    ownResult.final_rounded_score.toString(),
+                  ).toFixed(2),
+                  letter_grade: ownResult.letter_grade,
+                  academic_outcome: ownResult.academic_outcome as
+                    | "PASS"
+                    | "FAIL",
+                  published_at: ownResult.published_at.toISOString(),
+                  result_breakdown_path: `/api/v1/student/projects/${command.projectId}/result-breakdown`,
+                  completion_status_path: `/api/v1/student/projects/${command.projectId}/completion-status`,
+                },
           latest_activity_at: summary.latest_activity_at,
         };
       },

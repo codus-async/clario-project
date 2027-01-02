@@ -30,6 +30,7 @@ import {
   groupSharedDocumentsRouter,
   projectExtensionsRouter,
   projectSubmissionsRouter,
+  studentResultRouter,
   supervisorAssessmentRouter,
 } from "./modules/workspace/workspace.dependencies.js";
 
@@ -100,6 +101,9 @@ export function createApp(): Express {
   // projects + package + own assessment draft/submit,
   // PEP-confidential prefix (IA/PA denied), ACTIVE-appointment only.
   app.use("/api/v1/examiner", examinerMaterialRouter);
+  // Slice 6 Step 7 (F-61/F-62): student own published breakdown +
+  // completion status, PEP-confidential prefix (IA/PA denied).
+  app.use("/api/v1/student", studentResultRouter);
 
   app.use(errorHandler);
 

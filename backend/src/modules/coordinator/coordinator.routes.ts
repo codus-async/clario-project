@@ -41,6 +41,10 @@ import {
   updateProgrammeGuidelinesBodySchema,
 } from "./schemas/milestones.schemas.js";
 import {
+  approveResultsBodySchema,
+  publishResultsBodySchema,
+} from "./schemas/results-publication.schemas.js";
+import {
   assessmentMonitoringQuerySchema,
   assessmentReminderBodySchema,
   consolidateProjectBodySchema,
@@ -285,6 +289,18 @@ export function createCoordinatorRouter(
     createParamsValidator(projectIdParamsSchema),
     createBodyValidator(assessmentReminderBodySchema),
     controller.assessmentReminder,
+  );
+  // Slice 6 Step 7 (F-59/F-60): bulk approval/publication under
+  // the confidential coordinator prefix (IA/PA denied).
+  router.post(
+    "/projects/approve-results",
+    createBodyValidator(approveResultsBodySchema),
+    controller.approveResults,
+  );
+  router.post(
+    "/projects/publish-results",
+    createBodyValidator(publishResultsBodySchema),
+    controller.publishResults,
   );
   router.get(
     "/progress-monitoring",

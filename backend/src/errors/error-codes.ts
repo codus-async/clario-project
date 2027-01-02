@@ -60,6 +60,11 @@ export const ERROR_CODES = {
   ASSESSMENT_STATE_CONFLICT: "ASSESSMENT_STATE_CONFLICT",
   ASSESSMENT_CONSOLIDATION_INCOMPLETE:
     "ASSESSMENT_CONSOLIDATION_INCOMPLETE",
+  // Slice 6 Step 7 (F-59–F-62): approval/publication state conflicts
+  // are 409s; an own-but-unpublished breakdown is 403 (FR-215).
+  RESULT_APPROVAL_STATE_CONFLICT: "RESULT_APPROVAL_STATE_CONFLICT",
+  RESULT_PUBLICATION_STATE_CONFLICT: "RESULT_PUBLICATION_STATE_CONFLICT",
+  RESULT_NOT_PUBLISHED: "RESULT_NOT_PUBLISHED",
 } as const;
 
 export type DocumentedErrorCode =
@@ -220,5 +225,17 @@ export const ERROR_METADATA: Record<
   ASSESSMENT_CONSOLIDATION_INCOMPLETE: {
     status: 409,
     title: "Assessments Incomplete For Consolidation",
+  },
+  RESULT_APPROVAL_STATE_CONFLICT: {
+    status: 409,
+    title: "Results Are Not Ready For Approval",
+  },
+  RESULT_PUBLICATION_STATE_CONFLICT: {
+    status: 409,
+    title: "Results Are Not Approved For Publication",
+  },
+  RESULT_NOT_PUBLISHED: {
+    status: 403,
+    title: "Result Not Yet Published",
   },
 };

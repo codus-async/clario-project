@@ -29,7 +29,7 @@ import type { ProjectRelationship } from "./coordinator.types.js";
  * and shared-draft titles are null there, while states, counts,
  * timestamps, names and matriculation numbers remain. Defence schedule
  * is live (F-49; venue/instructions redacted for coordinator) and
- * published result is present-but-null until that slice lands;
+ * published result is live for the owning student only (F-61);
  * another group member's individual scores never serialise (FR-121).
  */
 
@@ -205,8 +205,20 @@ export interface ProjectWorkspaceWire {
    * Coordinator variant redacts venue/instructions (metadata-only).
    */
   defence_schedule: DefenceScheduleWire | null;
-  /** Present-but-null until results slice; FR-121 privacy by absence. */
-  published_result: null;
+  /**
+   * Own published result summary (F-61, Slice 6 Step 7): non-null
+   * only for the owning student after publication. Coordinator
+   * (metadata-only), supervisor and other group members always
+   * null — FR-121 privacy by absence.
+   */
+  published_result: {
+    final_rounded_score: string;
+    letter_grade: string;
+    academic_outcome: "PASS" | "FAIL";
+    published_at: string;
+    result_breakdown_path: string;
+    completion_status_path: string;
+  } | null;
   latest_activity_at: string | null;
 }
 
