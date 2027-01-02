@@ -671,3 +671,129 @@ export const sharedDocumentDtoSchema = z.object({
   idempotentReplay: z.boolean(),
 });
 export type SharedDocumentDtoInput = z.infer<typeof sharedDocumentDtoSchema>;
+
+/**
+ * Slice 5 Step 6 deadline extension contracts (F-42, FR-140–FR-144,
+ * BR-15). Two-tier chain: student (owner or any active group member,
+ * decision 14) requests → assigned supervisor recommends/declines
+ * with mandatory comments (FR-142) → coordinator approves/rejects
+ * (FR-143); coordinator approval without a recommendation is
+ * impossible (AC-F42-02). One open request per project+milestone
+ * (decision 15); decided requests are immutable history (FR-144).
+ * Coordinator payloads are metadata-only (decision 6: reason and
+ * comments null) except the supporting-evidence download, which the
+ * coordinator must judge. Deadlines are offset-bearing instants on
+ * the wire, stored UTC, displayed with the institution timezone.
+ */
+
+/** DB check: student_reason 10–2,000 chars. */
+export const EXTENSION_REASON_MIN_LENGTH = 10;
+export const EXTENSION_REASON_MAX_LENGTH = 2000;
+/** Supervisor/coordinator comments: mandatory, same bounds. */
+export const EXTENSION_COMMENTS_MIN_LENGTH = 10;
+export const EXTENSION_COMMENTS_MAX_LENGTH = 2000;
+
+const extensionDeadlineInputSchema = z.iso.datetime({ offset: true });
+
+export const createExtensionRequestDtoSchema = z
+  .object({
+    milestoneId: uuidSchema,
+    requestedNewDeadlineUtc: extensionDeadlineInputSchema,
+    studentReason: z
+      .string()
+      .trim()
+      .min(EXTENSION_REASON_MIN_LENGTH)
+      .max(EXTENSION_REASON_MAX_LENGTH),
+  })
+  .strict();
+export type CreateExtensionRequestDtoInput = z.infer<
+  typeof createExtensionRequestDtoSchema
+>;
+
+export const supervisorExtensionRecommendationDtoSchema = z
+  .object({
+    recommendation: z.enum(["RECOMMEND", "DECLINE"]),
+    /** Optional adjusted date on RECOMMEND; forbidden on DECLINE. */
+    recommendedDeadlineUtc: extensionDeadlineInputSchema.optional(),
+    supervisorComments: z
+      .string()
+      .trim()
+      .min(EXTENSION_COMMENTS_MIN_LENGTH)
+      .max(EXTENSION_COMMENTS_MAX_LENGTH),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.recommendation === "RECOMMEND" ||
+      value.recommendedDeadlineUtc === undefined,
+    {
+      message:
+        "A declined recommendation cannot carry an adjusted deadline.",
+      path: ["recommendedDeadlineUtc"],
+    },
+  );
+export type SupervisorExtensionRecommendationDtoInput = z.infer<
+  typeof supervisorExtensionRecommendationDtoSchema
+>;
+
+export const coordinatorExtensionDecisionDtoSchema = z
+  .object({
+    decision: z.enum(["APPROVE", "REJECT"]),
+    /** Defaults to the recommended (else requested) deadline. */
+    approvedExtendedDeadlineUtc: extensionDeadlineInputSchema.optional(),
+    coordinatorComments: z
+      .string()
+      .trim()
+      .min(EXTENSION_COMMENTS_MIN_LENGTH)
+      .max(EXTENSION_COMMENTS_MAX_LENGTH),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.decision === "APPROVE" ||
+      value.approvedExtendedDeadlineUtc === undefined,
+    {
+      message: "A rejection cannot carry an approved deadline.",
+      path: ["approvedExtendedDeadlineUtc"],
+    },
+  );
+export type CoordinatorExtensionDecisionDtoInput = z.infer<
+  typeof coordinatorExtensionDecisionDtoSchema
+>;
+
+/** One extension request with its full decision history (FR-144). */
+export const extensionRequestDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  milestoneId: uuidSchema,
+  milestoneTitle: z.string().min(1).max(150),
+  milestoneSequenceNumber: z.number().int().positive(),
+  status: extensionRequestStatusSchema,
+  originalEffectiveDeadlineUtc: isoDateTimeUtcSchema,
+  requestedNewDeadlineUtc: isoDateTimeUtcSchema,
+  // Null on coordinator metadata-only payloads (decision 6).
+  studentReason: z.string().nullable(),
+  supportingEvidenceObjectId: uuidSchema.nullable(),
+  // Coordinator/supervisor/student may download evidence (decision 6
+  // exception); null when no evidence was supplied.
+  evidenceDownloadPath: z.string().nullable(),
+  requestedByUserId: uuidSchema,
+  requestedByFullName: z.string().nullable(),
+  requestedAtUtc: isoDateTimeUtcSchema,
+  supervisorUserId: uuidSchema.nullable(),
+  supervisorRecommendedDeadlineUtc: isoDateTimeUtcSchema.nullable(),
+  supervisorComments: z.string().nullable(),
+  supervisorDecidedAtUtc: isoDateTimeUtcSchema.nullable(),
+  coordinatorUserId: uuidSchema.nullable(),
+  approvedExtendedDeadlineUtc: isoDateTimeUtcSchema.nullable(),
+  coordinatorComments: z.string().nullable(),
+  coordinatorDecidedAtUtc: isoDateTimeUtcSchema.nullable(),
+  /** State effective deadline after any approval (FR-096). */
+  currentEffectiveDeadlineUtc: isoDateTimeUtcSchema,
+  institutionTimezone: z.string().min(1),
+  metadataOnly: z.boolean(),
+  idempotentReplay: z.boolean(),
+});
+export type ExtensionRequestDtoInput = z.infer<
+  typeof extensionRequestDtoSchema
+>;

@@ -22,8 +22,10 @@ import {
   supervisorRouter,
 } from "./modules/coordinator/coordinator.dependencies.js";
 import {
+  coordinatorExtensionsRouter,
   documentsRouter,
   groupSharedDocumentsRouter,
+  projectExtensionsRouter,
   projectSubmissionsRouter,
 } from "./modules/workspace/workspace.dependencies.js";
 
@@ -67,10 +69,14 @@ export function createApp(): Express {
   // appointment binding, verified MFA and confidential classification
   // (IA/PA denied) on these prefixes; Steps 1–6 add the routes.
   app.use("/api/v1/coordinator", coordinatorRouter);
+  // Slice 5 Step 6 (F-42): coordinator extension queue + decision.
+  app.use("/api/v1/coordinator", coordinatorExtensionsRouter);
   app.use("/api/v1/projects", projectsRouter);
   // Slice 5 Step 3 (F-32/F-35/F-43): formal submissions + version
   // history under the same prefix (PEP-confidential milestones path).
   app.use("/api/v1/projects", projectSubmissionsRouter);
+  // Slice 5 Step 6 (F-42): deadline extension requests + recommendation.
+  app.use("/api/v1/projects", projectExtensionsRouter);
   // Slice 5 Step 2 (F-28/F-31): supervisor dashboard, PEP-confidential.
   app.use("/api/v1/supervisor", supervisorRouter);
   // Slice 5 Step 0 (F-76–F-78): authorised document download only.

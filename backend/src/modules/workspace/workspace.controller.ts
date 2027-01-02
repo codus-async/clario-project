@@ -32,6 +32,22 @@ import {
 } from "./submission.schemas.js";
 import type { SubmissionService } from "./submission.service.js";
 import type { SharedDocumentService } from "./shared-document.service.js";
+import type { ExtensionService } from "./extension.service.js";
+import {
+  coordinatorDecisionBodySchema,
+  coordinatorExtensionParamsSchema,
+  createExtensionBodySchema,
+  listCoordinatorExtensionsQuerySchema,
+  listExtensionsQuerySchema,
+  projectExtensionParamsSchema,
+  projectParamsSchema,
+  supervisorRecommendationBodySchema,
+  type CoordinatorExtensionParams,
+  type ListCoordinatorExtensionsQuery,
+  type ListExtensionsQuery,
+  type ProjectExtensionParams,
+  type ProjectParams,
+} from "./extension.schemas.js";
 import {
   createSharedDocumentBodySchema,
   groupDocumentParamsSchema,
@@ -86,7 +102,12 @@ function requireWorkspaceActor(req: Request): WorkspaceCommandBase {
 }
 
 export {
+  coordinatorExtensionParamsSchema,
   groupDocumentParamsSchema,
+  listCoordinatorExtensionsQuerySchema,
+  listExtensionsQuerySchema,
+  projectExtensionParamsSchema,
+  projectParamsSchema,
   groupParamsSchema,
   listSharedDocumentsQuerySchema,
   listDiscussionsQuerySchema,
@@ -109,6 +130,12 @@ export interface WorkspaceController {
   patchSharedDocument: RequestHandler;
   archiveSharedDocument: RequestHandler;
   promoteSharedDocument: RequestHandler;
+  createExtension: RequestHandler;
+  listExtensions: RequestHandler;
+  getExtension: RequestHandler;
+  supervisorRecommendation: RequestHandler;
+  listCoordinatorExtensions: RequestHandler;
+  coordinatorExtensionDecision: RequestHandler;
 }
 
 /** Mandatory idempotency token (DAT-05): either documented header name. */
@@ -176,6 +203,7 @@ export function createWorkspaceController(deps: {
   submissionService: SubmissionService;
   reviewService: ReviewService;
   sharedDocumentService: SharedDocumentService;
+  extensionService: ExtensionService;
 }): WorkspaceController {
   const downloadDocument: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -455,6 +483,93 @@ export function createWorkspaceController(deps: {
     res.status(result.idempotent_replay ? 200 : 201).json(result);
   };
 
+  /** `POST /projects/{project_id}/extensions` (FR-140, any member). */
+  const createExtension: RequestHandler = async (req, res) => {
+    const file = req.file;
+    try {
+      const command = requireWorkspaceActor(req);
+      const { project_id } = getValidatedParams<ProjectParams>(req);
+      const evidence = optionalAttachment(req);
+      const result = await deps.extensionService.createExtension({
+        ...command,
+        projectId: project_id,
+        body: parseBody(createExtensionBodySchema, req.body),
+        ...(evidence !== undefined ? { evidence } : {}),
+      });
+      res.status(result.idempotent_replay ? 200 : 201).json(result);
+    } finally {
+      await removeUploadedTempFile(file);
+    }
+  };
+
+  const listExtensions: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id } = getValidatedParams<ProjectParams>(req);
+    const query = getValidatedQuery<ListExtensionsQuery>(req);
+    res.status(200).json(
+      await deps.extensionService.listExtensions({
+        ...command,
+        projectId: project_id,
+        query,
+      }),
+    );
+  };
+
+  const getExtension: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id, extension_id } =
+      getValidatedParams<ProjectExtensionParams>(req);
+    res.status(200).json(
+      await deps.extensionService.getExtension({
+        ...command,
+        projectId: project_id,
+        extensionId: extension_id,
+      }),
+    );
+  };
+
+  /** Supervisor recommend/decline (FR-142, assigned supervisor only). */
+  const supervisorRecommendation: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id, extension_id } =
+      getValidatedParams<ProjectExtensionParams>(req);
+    res.status(200).json(
+      await deps.extensionService.supervisorRecommendation({
+        ...command,
+        projectId: project_id,
+        extensionId: extension_id,
+        body: parseBody(supervisorRecommendationBodySchema, req.body),
+      }),
+    );
+  };
+
+  /** Coordinator pending queue (BR-03 scope, metadata-only). */
+  const listCoordinatorExtensions: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const query =
+      getValidatedQuery<ListCoordinatorExtensionsQuery>(req);
+    res.status(200).json(
+      await deps.extensionService.listCoordinatorExtensions({
+        ...command,
+        query,
+      }),
+    );
+  };
+
+  /** Coordinator approve/reject (FR-143, BR-15). */
+  const coordinatorExtensionDecision: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { extension_id } =
+      getValidatedParams<CoordinatorExtensionParams>(req);
+    res.status(200).json(
+      await deps.extensionService.coordinatorDecision({
+        ...command,
+        extensionId: extension_id,
+        body: parseBody(coordinatorDecisionBodySchema, req.body),
+      }),
+    );
+  };
+
   return {
     downloadDocument,
     submitSubmission,
@@ -469,5 +584,11 @@ export function createWorkspaceController(deps: {
     patchSharedDocument,
     archiveSharedDocument,
     promoteSharedDocument,
+    createExtension,
+    listExtensions,
+    getExtension,
+    supervisorRecommendation,
+    listCoordinatorExtensions,
+    coordinatorExtensionDecision,
   };
 }
