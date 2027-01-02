@@ -7,6 +7,7 @@ import {
 import { createDocumentUploadMiddleware } from "../../infrastructure/storage/document-upload.js";
 import {
   coordinatorExtensionParamsSchema,
+  coordinatorLatePenaltyParamsSchema,
   groupDocumentParamsSchema,
   groupParamsSchema,
   listCoordinatorExtensionsQuerySchema,
@@ -197,6 +198,26 @@ export function createCoordinatorExtensionsRouter(
     "/extensions/:extension_id/decision",
     createParamsValidator(coordinatorExtensionParamsSchema),
     controller.coordinatorExtensionDecision,
+  );
+  return router;
+}
+
+/**
+ * Coordinator late-penalty policy + override (F-44, Step 7), mounted
+ * at `/api/v1/coordinator`. PEP-confidential prefixes (Step 0:
+ * `/coordinator/late-penalty-policy`, `/coordinator/late-penalties`);
+ * scope comes from the bound appointment only (BR-03).
+ */
+export function createCoordinatorLatePenaltiesRouter(
+  controller: WorkspaceController,
+): Router {
+  const router: Router = Router();
+  router.get("/late-penalty-policy", controller.getLatePenaltyPolicy);
+  router.put("/late-penalty-policy", controller.updateLatePenaltyPolicy);
+  router.post(
+    "/late-penalties/:penalty_id/override",
+    createParamsValidator(coordinatorLatePenaltyParamsSchema),
+    controller.overrideLatePenalty,
   );
   return router;
 }
