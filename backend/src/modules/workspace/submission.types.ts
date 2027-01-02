@@ -1,5 +1,6 @@
 import type {
   AllowedFileExtension,
+  LatePenaltyOverrideStatus,
   MilestoneType,
   ProjectMilestoneState,
   ReviewDecision,
@@ -22,8 +23,11 @@ import type { WorkspaceCommandBase } from "./workspace.types.js";
 export interface SubmissionLatePenaltyWire {
   id: string;
   calculated_penalty_marks: string;
+  overridden_penalty_marks: string | null;
   effective_penalty_marks: string;
   is_overridden: boolean;
+  /** FR-152 vocabulary: ACTIVE / OVERRIDDEN / WAIVED. */
+  override_status: LatePenaltyOverrideStatus;
 }
 
 export interface SubmissionVersionWire {

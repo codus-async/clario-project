@@ -32,6 +32,10 @@ import type {
   DocumentService,
   WorkspaceDependencies,
 } from "./document.service.js";
+import {
+  deriveOverrideStatus,
+  recordLatePenaltyInTransaction,
+} from "./late-penalty-calculation.js";
 import type {
   ListSubmissionVersionsCommand,
   ListSubmissionVersionsResult,
@@ -402,15 +406,17 @@ export class SubmissionService {
   }
 
   /**
-   * Late-penalty hook (FR-149): Step 7 configures penalty rules and
-   * fills this in inside the same submission transaction, so ordering
-   * is pinned now and Step 7 needs no submission-flow change. Until
-   * then no rule can be configured through the API and no penalty row
-   * is created; existing penalty rows still serialise on reads.
+   * Late-penalty hook (FR-149, Step 7): inside the same submission
+   * transaction, after version creation and before the state move.
+   * Every late submission records a penalty row — disabled or
+   * unconfigured scopes record 0.0000 (advisory zero, decision 17);
+   * on-time submissions record none. Grace affects penalty only,
+   * never the deadline-exact lateness stored on the version
+   * (decision 16).
    */
   private async calculateLatePenaltyHook(
-    _tx: Tx,
-    _input: {
+    tx: Tx,
+    input: {
       institutionId: string;
       programmeId: string;
       academicSessionId: string;
@@ -421,7 +427,7 @@ export class SubmissionService {
       lateDurationDaysCeil: number;
     },
   ): Promise<void> {
-    return undefined;
+    await recordLatePenaltyInTransaction(tx, input);
   }
 
   async submitSubmission(
@@ -873,6 +879,7 @@ export class SubmissionService {
         select: {
           id: true,
           calculated_penalty_marks: true,
+          overridden_penalty_marks: true,
           effective_penalty_marks: true,
           is_overridden: true,
         },
@@ -925,9 +932,12 @@ export class SubmissionService {
               id: penalty.id,
               calculated_penalty_marks:
                 penalty.calculated_penalty_marks.toFixed(4),
+              overridden_penalty_marks:
+                penalty.overridden_penalty_marks?.toFixed(4) ?? null,
               effective_penalty_marks:
                 penalty.effective_penalty_marks.toFixed(4),
               is_overridden: penalty.is_overridden,
+              override_status: deriveOverrideStatus(penalty),
             },
       idempotent_replay: options.idempotentReplay,
     };

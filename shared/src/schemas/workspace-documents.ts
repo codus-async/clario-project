@@ -64,6 +64,19 @@ export const latePenaltyCalculationModeSchema = z.enum(
   LatePenaltyCalculationMode,
 );
 
+/** FR-152 override-status vocabulary shown to students/coordinators. */
+export const LATE_PENALTY_OVERRIDE_STATUSES = [
+  "ACTIVE",
+  "OVERRIDDEN",
+  "WAIVED",
+] as const;
+export const latePenaltyOverrideStatusSchema = z.enum(
+  LATE_PENALTY_OVERRIDE_STATUSES,
+);
+export type LatePenaltyOverrideStatus = z.infer<
+  typeof latePenaltyOverrideStatusSchema
+>;
+
 /**
  * Client-supplied upload idempotency token (DAT-05, decision 4): mapped
  * onto the unique `storage_objects.upload_idempotency_token` /
@@ -352,8 +365,13 @@ export const submissionLatePenaltyDtoSchema = z.object({
   id: uuidSchema,
   /** NUMERIC(10,4) decimal strings; never floats (AGENTS.md §3.4). */
   calculatedPenaltyMarks: z.string().regex(/^-?\d+\.\d{4}$/),
+  overriddenPenaltyMarks: z
+    .string()
+    .regex(/^-?\d+\.\d{4}$/)
+    .nullable(),
   effectivePenaltyMarks: z.string().regex(/^-?\d+\.\d{4}$/),
   isOverridden: z.boolean(),
+  overrideStatus: latePenaltyOverrideStatusSchema,
 });
 export type SubmissionLatePenaltyDtoInput = z.infer<
   typeof submissionLatePenaltyDtoSchema
@@ -797,3 +815,188 @@ export const extensionRequestDtoSchema = z.object({
 export type ExtensionRequestDtoInput = z.infer<
   typeof extensionRequestDtoSchema
 >;
+
+/**
+ * Slice 5 Step 7 late-penalty contracts (F-44, FR-148–FR-152, OD-05).
+ * Default is disabled/advisory with zero deduction until a coordinator
+ * configures a rule (decision 17, non-retroactive). Grace affects
+ * penalty only, never `isLate` (decision 16). Rates/caps/marks are
+ * NUMERIC(10,4) strings, never floats (AGENTS.md §3.4), bounded to the
+ * 100-mark scale. Consistency (flagged Step 7 decisions):
+ * `penaltiesEnabled=true` with `DISABLED_ADVISORY_ONLY` is rejected as
+ * inconsistent rather than silently normalised; an enabled
+ * non-disabled mode requires rate > 0 and cap > 0 (a zero cap is not
+ * "no cap" — it would silently zero every penalty). A disabled mode
+ * or `penaltiesEnabled=false` is advisory-zero at calculation time
+ * whatever rate/cap/grace are stored, so a stored configuration can
+ * be re-enabled later. PERCENTAGE_PER_DAY is interpreted, pending
+ * OD-05, as percent of the 100-mark scale per day, so marks deducted
+ * = rate × days.
+ */
+
+/** Sanity cap: grace buffer at most 7 days. */
+export const LATE_PENALTY_GRACE_BUFFER_MAX_MINUTES = 10_080;
+/** Rates, caps and override values are bounded to the 100-mark scale. */
+export const LATE_PENALTY_MAX_MARKS = "100.0000";
+/** DB check: override_reason 10–1,000 chars (FR-150, AC-F44-03). */
+export const LATE_PENALTY_OVERRIDE_JUSTIFICATION_MIN_LENGTH = 10;
+export const LATE_PENALTY_OVERRIDE_JUSTIFICATION_MAX_LENGTH = 1_000;
+
+export const LATE_PENALTY_OVERRIDE_ACTIONS = [
+  "WAIVE_COMPLETELY",
+  "ADJUST_VALUE",
+] as const;
+export const latePenaltyOverrideActionSchema = z.enum(
+  LATE_PENALTY_OVERRIDE_ACTIONS,
+);
+export type LatePenaltyOverrideAction = z.infer<
+  typeof latePenaltyOverrideActionSchema
+>;
+
+/** Exact NUMERIC(10,4) string in [0, 100.0000]; compared as integers. */
+export const latePenaltyMarksSchema = z
+  .string()
+  .regex(/^\d+\.\d{4}$/)
+  .refine(
+    (value) => {
+      const [whole, fraction] = value.split(".") as [string, string];
+      return Number(whole) * 10_000 + Number(fraction) <= 1_000_000;
+    },
+    { message: `Must be at most ${LATE_PENALTY_MAX_MARKS}.` },
+  );
+
+function isPositiveMarks(value: string): boolean {
+  return /[1-9]/.test(value);
+}
+
+/** Full-replacement policy config (FR-148); scope never client-supplied. */
+export const updateLatePenaltyPolicyRequestDtoSchema = z
+  .object({
+    penaltiesEnabled: z.boolean(),
+    graceBufferMinutes: z
+      .number()
+      .int()
+      .min(0)
+      .max(LATE_PENALTY_GRACE_BUFFER_MAX_MINUTES),
+    calculationMode: latePenaltyCalculationModeSchema,
+    penaltyRatePerUnit: latePenaltyMarksSchema,
+    maxPenaltyCap: latePenaltyMarksSchema,
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (
+      value.penaltiesEnabled &&
+      value.calculationMode === LatePenaltyCalculationMode.DISABLED_ADVISORY_ONLY
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["calculationMode"],
+        message:
+          "Penalties cannot be enabled with DISABLED_ADVISORY_ONLY mode.",
+      });
+      return;
+    }
+    if (value.penaltiesEnabled) {
+      if (!isPositiveMarks(value.penaltyRatePerUnit)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["penaltyRatePerUnit"],
+          message: "An enabled penalty mode requires a rate above zero.",
+        });
+      }
+      if (!isPositiveMarks(value.maxPenaltyCap)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["maxPenaltyCap"],
+          message:
+            "An enabled penalty mode requires a maximum cap above zero.",
+        });
+      }
+    }
+  });
+export type UpdateLatePenaltyPolicyRequestDtoInput = z.infer<
+  typeof updateLatePenaltyPolicyRequestDtoSchema
+>;
+
+/** Policy as read back (FR-148/FR-152); unconfigured = advisory zero. */
+export const latePenaltyPolicyResponseDtoSchema = z.object({
+  programmeId: uuidSchema,
+  academicSessionId: uuidSchema,
+  isConfigured: z.boolean(),
+  penaltiesEnabled: z.boolean(),
+  graceBufferMinutes: z.number().int().nonnegative(),
+  calculationMode: latePenaltyCalculationModeSchema,
+  penaltyRatePerUnit: latePenaltyMarksSchema,
+  maxPenaltyCap: latePenaltyMarksSchema,
+  updatedByCoordinatorId: uuidSchema.nullable(),
+  updatedAtUtc: isoDateTimeUtcSchema.nullable(),
+});
+export type LatePenaltyPolicyResponseDtoInput = z.infer<
+  typeof latePenaltyPolicyResponseDtoSchema
+>;
+
+/**
+ * Override/waive request (FR-150): ADJUST_VALUE requires a value
+ * (service additionally bounds it to the calculated penalty);
+ * WAIVE_COMPLETELY forces zero and must not carry a value at all.
+ * Justification is mandatory (AC-F44-03).
+ */
+export const overrideLatePenaltyRequestDtoSchema = z
+  .object({
+    overrideAction: latePenaltyOverrideActionSchema,
+    overriddenPenaltyMarks: latePenaltyMarksSchema.optional(),
+    justification: z
+      .string()
+      .trim()
+      .min(LATE_PENALTY_OVERRIDE_JUSTIFICATION_MIN_LENGTH)
+      .max(LATE_PENALTY_OVERRIDE_JUSTIFICATION_MAX_LENGTH),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (
+      value.overrideAction === "ADJUST_VALUE" &&
+      value.overriddenPenaltyMarks === undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["overriddenPenaltyMarks"],
+        message: "ADJUST_VALUE requires overriddenPenaltyMarks.",
+      });
+    }
+    if (
+      value.overrideAction === "WAIVE_COMPLETELY" &&
+      value.overriddenPenaltyMarks !== undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["overriddenPenaltyMarks"],
+        message:
+          "WAIVE_COMPLETELY forces zero and must not carry a value.",
+      });
+    }
+  });
+export type OverrideLatePenaltyRequestDtoInput = z.infer<
+  typeof overrideLatePenaltyRequestDtoSchema
+>;
+
+/** One project late penalty with override state (FR-149–FR-152). */
+export const latePenaltyDtoSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  submissionVersionId: uuidSchema,
+  milestoneId: uuidSchema,
+  milestoneTitle: z.string().min(1).max(150),
+  versionNumber: z.number().int().positive(),
+  /** Deadline-exact minutes (F-43); grace is not subtracted here. */
+  lateDurationMinutes: z.number().int().positive(),
+  calculatedPenaltyMarks: latePenaltyMarksSchema,
+  overriddenPenaltyMarks: latePenaltyMarksSchema.nullable(),
+  effectivePenaltyMarks: latePenaltyMarksSchema,
+  isOverridden: z.boolean(),
+  overrideStatus: latePenaltyOverrideStatusSchema,
+  overrideReason: z.string().nullable(),
+  overriddenByCoordinatorId: uuidSchema.nullable(),
+  overriddenAtUtc: isoDateTimeUtcSchema.nullable(),
+  createdAtUtc: isoDateTimeUtcSchema,
+});
+export type LatePenaltyDtoInput = z.infer<typeof latePenaltyDtoSchema>;

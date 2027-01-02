@@ -14,12 +14,14 @@ import {
   type WorkspaceDependencies,
 } from "./document.service.js";
 import { ExtensionService } from "./extension.service.js";
+import { LatePenaltyService } from "./late-penalty.service.js";
 import { ReviewService } from "./review.service.js";
 import { SharedDocumentService } from "./shared-document.service.js";
 import { SubmissionService } from "./submission.service.js";
 import { createWorkspaceController } from "./workspace.controller.js";
 import {
   createCoordinatorExtensionsRouter,
+  createCoordinatorLatePenaltiesRouter,
   createDocumentsRouter,
   createGroupSharedDocumentsRouter,
   createProjectExtensionsRouter,
@@ -107,12 +109,17 @@ export const extensionService = new ExtensionService({
   documentService,
 });
 
+export const latePenaltyService = new LatePenaltyService({
+  dependencies: workspaceDependencies,
+});
+
 const workspaceController = createWorkspaceController({
   documentService,
   submissionService,
   reviewService,
   sharedDocumentService,
   extensionService,
+  latePenaltyService,
 });
 
 export const documentsRouter = createDocumentsRouter(workspaceController);
@@ -124,3 +131,5 @@ export const projectExtensionsRouter =
   createProjectExtensionsRouter(workspaceController);
 export const coordinatorExtensionsRouter =
   createCoordinatorExtensionsRouter(workspaceController);
+export const coordinatorLatePenaltiesRouter =
+  createCoordinatorLatePenaltiesRouter(workspaceController);
