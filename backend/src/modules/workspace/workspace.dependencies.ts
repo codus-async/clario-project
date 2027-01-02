@@ -13,6 +13,7 @@ import {
   DocumentService,
   type WorkspaceDependencies,
 } from "./document.service.js";
+import { ReviewService } from "./review.service.js";
 import { SubmissionService } from "./submission.service.js";
 import { createWorkspaceController } from "./workspace.controller.js";
 import {
@@ -85,9 +86,15 @@ export const submissionService = new SubmissionService({
   documentService,
 });
 
+export const reviewService = new ReviewService({
+  dependencies: workspaceDependencies,
+  documentService,
+});
+
 const workspaceController = createWorkspaceController({
   documentService,
   submissionService,
+  reviewService,
 });
 
 export const documentsRouter = createDocumentsRouter(workspaceController);

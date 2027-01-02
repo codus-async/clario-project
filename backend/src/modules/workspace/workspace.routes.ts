@@ -6,8 +6,10 @@ import {
 } from "../../middleware/request-validation.js";
 import { createDocumentUploadMiddleware } from "../../infrastructure/storage/document-upload.js";
 import {
+  listDiscussionsQuerySchema,
   listSubmissionVersionsQuerySchema,
   projectMilestoneParamsSchema,
+  projectSubmissionParamsSchema,
   storageObjectIdParamsSchema,
   type WorkspaceController,
 } from "./workspace.controller.js";
@@ -54,6 +56,28 @@ export function createProjectSubmissionsRouter(
     createParamsValidator(projectMilestoneParamsSchema),
     createQueryValidator(listSubmissionVersionsQuerySchema),
     controller.listSubmissionVersions,
+  );
+  // Step 4 review/discussions (F-33/F-34): the submissions prefix is
+  // PEP-confidential (Step 0), so IA/PA are denied before any handler;
+  // coordinator discussion denial is service-enforced (FR-114). No
+  // edit/delete route exists (decision 12, append-only).
+  router.post(
+    "/:project_id/submissions/:version_id/review",
+    createParamsValidator(projectSubmissionParamsSchema),
+    createDocumentUploadMiddleware({ optionalFile: true }),
+    controller.reviewSubmission,
+  );
+  router.get(
+    "/:project_id/submissions/:version_id/discussions",
+    createParamsValidator(projectSubmissionParamsSchema),
+    createQueryValidator(listDiscussionsQuerySchema),
+    controller.listDiscussions,
+  );
+  router.post(
+    "/:project_id/submissions/:version_id/discussions",
+    createParamsValidator(projectSubmissionParamsSchema),
+    createDocumentUploadMiddleware({ optionalFile: true }),
+    controller.postDiscussion,
   );
   return router;
 }
