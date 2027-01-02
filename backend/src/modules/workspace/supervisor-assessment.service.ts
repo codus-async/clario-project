@@ -35,6 +35,7 @@ import {
 } from "./assessment-common.js";
 import type { AssessmentStructureService } from "./assessment-structure.service.js";
 import type { SupervisorAssessmentStructureWire } from "./assessment-structure.types.js";
+import { handleAssessmentSubmittedInTransaction } from "./consolidation-engine.js";
 import type { WorkspaceDependencies } from "./document.service.js";
 import { normalizeDecimal4dp } from "./late-penalty-calculation.js";
 import type {
@@ -680,6 +681,25 @@ export class SupervisorAssessmentService {
             now,
           );
         }
+        // F-58 (Step 6): the completing submission consolidates
+        // automatically (FR-202); an edit after consolidation
+        // invalidates it, an edit after approval recalculates into
+        // re-approval (BR-NEW-03).
+        resultApprovalStatus =
+          await handleAssessmentSubmittedInTransaction(
+            tx,
+            {
+              actor: command.actor,
+              auditAppend: this.deps.auditWriter.appendAuditRecord,
+              structureService: this.assessmentStructureService,
+            },
+            {
+              institutionId: command.institutionId,
+              projectId: command.projectId,
+              isEdit,
+              previousResultApprovalStatus: context.resultApprovalStatus,
+            },
+          );
 
         await appendScopedAudit(this.deps.auditWriter.appendAuditRecord, tx, {
           institutionId: command.institutionId,

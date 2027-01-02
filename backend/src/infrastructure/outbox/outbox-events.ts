@@ -186,3 +186,19 @@ export const EXAMINER_ASSESSMENT_NOTIFICATION_EVENT =
  */
 export const SUPERVISOR_ASSESSMENT_NOTIFICATION_EVENT =
   "SUPERVISOR_ASSESSMENT_NOTIFICATION";
+
+/**
+ * Results consolidated (F-58, FR-202): notify coordinators of scope
+ * that a project is ready for approval review. Summary + deep link
+ * only — never scores, grades or feedback (FR-248, BR-17).
+ */
+export const RESULT_CONSOLIDATION_NOTIFICATION_EVENT =
+  "RESULT_CONSOLIDATION_NOTIFICATION";
+
+/**
+ * Assessment reminder (F-57, FR-201): coordinator-triggered reminder
+ * to an examiner/supervisor with an outstanding assessment. Summary
+ * + deep link only — never scores or feedback (FR-248).
+ */
+export const ASSESSMENT_REMINDER_NOTIFICATION_EVENT =
+  "ASSESSMENT_REMINDER_NOTIFICATION";

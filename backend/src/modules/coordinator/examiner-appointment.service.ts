@@ -15,6 +15,7 @@ import {
   EXAMINER_REMOVAL_NOTIFICATION_EVENT,
 } from "../../infrastructure/outbox/outbox-events.js";
 import { acquireInstitutionLifecycleLock } from "../institution/institution-capacity.js";
+import { invalidateConsolidationInTransaction } from "../workspace/consolidation-engine.js";
 import { appendCoordinatorAudit } from "./coordinator-audit.js";
 import {
   assertCoordinatorCommand,
@@ -229,6 +230,19 @@ export class ExaminerAppointmentService {
     ) {
       throw stateConflict(
         "Results for this project have been published; examiner appointments can no longer change (FR-157, BR-21).",
+      );
+    }
+    if (
+      project.result_approval_status ===
+        "APPROVED_READY_FOR_PUBLICATION" ||
+      project.result_approval_status ===
+        "PENDING_COORDINATOR_REAPPROVAL"
+    ) {
+      // F-58/F-59 (Step 6): the panel is fixed once results are
+      // approved; changing it would silently change the mean the
+      // coordinator approved (removal already blocks, FR-157).
+      throw stateConflict(
+        "Examiners cannot be appointed after result approval (F-59); the approved panel is fixed.",
       );
     }
     if (
@@ -458,6 +472,22 @@ export class ExaminerAppointmentService {
           },
         });
       }
+      // F-58 (Step 6): a new appointee changes the panel mean, so
+      // a live consolidation is invalidated back to
+      // INCOMPLETE_ASSESSMENTS until the new examiner submits and
+      // the coordinator re-consolidates.
+      await invalidateConsolidationInTransaction(
+        tx,
+        {
+          actor: input.actor,
+          auditAppend: this.deps.auditWriter.appendAuditRecord,
+        },
+        {
+          institutionId: scope.institutionId,
+          projectId,
+          reason: "EXAMINER_APPOINTED_AFTER_CONSOLIDATION",
+        },
+      );
     }
     return wires;
   }
@@ -886,6 +916,8 @@ export class ExaminerAppointmentService {
             ProjectLifecycleStatus.RESULTS_PUBLISHED ||
           project.lifecycle_status === ProjectLifecycleStatus.COMPLETED ||
           project.result_approval_status === "APPROVED_READY_FOR_PUBLICATION" ||
+          project.result_approval_status ===
+            "PENDING_COORDINATOR_REAPPROVAL" ||
           project.result_approval_status === "PUBLISHED" ||
           project.published_at !== null
         ) {

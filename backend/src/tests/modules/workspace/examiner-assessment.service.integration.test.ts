@@ -578,8 +578,10 @@ describe("examiner assessment (F-52–F-55)", () => {
         ORDER BY sequence_num`,
       [seed.institutionId, examined.projectId],
     );
+    // Step 6: the completing submission auto-consolidates (FR-202).
     expect(audits.rows.map((r) => r.action_code)).toEqual([
       "EXAMINER_ASSESSMENT_DRAFT_SAVED",
+      "RESULT_CONSOLIDATED",
       "EXAMINER_ASSESSMENT_SUBMITTED",
     ]);
     const auditText = JSON.stringify(audits.rows);
@@ -593,9 +595,13 @@ describe("examiner assessment (F-52–F-55)", () => {
         WHERE institution_id = $1`,
       [seed.institutionId],
     );
-    expect(outbox.rows).toHaveLength(1);
-    expect(firstRow(outbox.rows).event_type).toBe("EXAMINER_ASSESSMENT_NOTIFICATION");
-    const payload = firstRow(outbox.rows).payload_jsonb;
+    // Submitted + Step 6 auto-consolidation notifications.
+    expect(outbox.rows).toHaveLength(2);
+    const examinerEvent = outbox.rows.find(
+      (r) => r.event_type === "EXAMINER_ASSESSMENT_NOTIFICATION",
+    );
+    expect(examinerEvent).toBeDefined();
+    const payload = examinerEvent?.payload_jsonb as Record<string, unknown>;
     expect(payload["action"]).toBe("SUBMITTED");
     expect(payload["deep_link_path"]).toBe(`/coordinator/projects/${examined.projectId}`);
     const payloadText = JSON.stringify(payload);
@@ -710,7 +716,9 @@ describe("examiner assessment (F-52–F-55)", () => {
         WHERE institution_id = $1 ORDER BY created_at`,
       [seed.institutionId],
     );
+    // Step 6: auto-consolidation notifies coordinators first.
     expect(outbox.rows.map((r) => r.payload_jsonb["action"])).toEqual([
+      "CONSOLIDATED",
       "SUBMITTED",
       "REAPPROVAL_REQUIRED",
     ]);
@@ -992,6 +1000,7 @@ describe("examiner assessment (F-52–F-55)", () => {
       `SELECT id FROM transactional_outbox_events WHERE institution_id = $1`,
       [seed.institutionId],
     );
-    expect(outbox.rows).toHaveLength(1);
+    // Submitted + Step 6 auto-consolidation notifications.
+    expect(outbox.rows).toHaveLength(2);
   });
 });

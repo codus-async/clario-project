@@ -34,6 +34,8 @@ import {
   DEFENCE_SCHEDULE_NOTIFICATION_EVENT,
   EXAMINER_ASSESSMENT_NOTIFICATION_EVENT,
   SUPERVISOR_ASSESSMENT_NOTIFICATION_EVENT,
+  RESULT_CONSOLIDATION_NOTIFICATION_EVENT,
+  ASSESSMENT_REMINDER_NOTIFICATION_EVENT,
 } from "./outbox-events.js";
 
 /**
@@ -320,6 +322,21 @@ const supervisorAssessmentNotificationPayloadSchema = z.object({
   action: z.enum(["SUBMITTED", "EDITED", "REAPPROVAL_REQUIRED"]),
 });
 
+/** F-58 consolidation payload (FR-202): no scores/grades/feedback. */
+const resultConsolidationNotificationPayloadSchema = z.object({
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+  action: z.enum(["CONSOLIDATED", "RECALCULATED"]),
+});
+
+/** F-57 assessment reminder payload (FR-201): no scores/feedback. */
+const assessmentReminderNotificationPayloadSchema = z.object({
+  ...slice4NotificationBase,
+  project_id: z.uuid(),
+  recipient_type: z.enum(["EXAMINER", "SUPERVISOR"]),
+  outstanding_count: z.number().int().min(1),
+});
+
 /** F-49 defence schedule payload (FR-168): date/time/venue, no instructions. */
 const defenceScheduleNotificationPayloadSchema = z.object({
   ...slice4NotificationBase,
@@ -413,6 +430,10 @@ export class EmailTemplateRenderer {
         return this.renderExaminerAssessmentNotification(event);
       case SUPERVISOR_ASSESSMENT_NOTIFICATION_EVENT:
         return this.renderSupervisorAssessmentNotification(event);
+      case RESULT_CONSOLIDATION_NOTIFICATION_EVENT:
+        return this.renderResultConsolidationNotification(event);
+      case ASSESSMENT_REMINDER_NOTIFICATION_EVENT:
+        return this.renderAssessmentReminderNotification(event);
       default:
         throw new UnknownOutboxEventTypeError(event.eventType);
     }
@@ -1256,6 +1277,46 @@ export class EmailTemplateRenderer {
       [
         headline,
         "Sign in to Clario to review assessment completion for the project.",
+      ],
+    );
+  }
+
+  private renderResultConsolidationNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      resultConsolidationNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      "[Clario] Project results consolidated — ready for review",
+      [
+        payload.action === "RECALCULATED"
+          ? "Consolidated results for a project in your programme were recalculated and await coordinator review."
+          : "All required assessments for a project in your programme are submitted and its results have been consolidated for coordinator review.",
+        "Sign in to Clario to review the consolidated result sheet.",
+      ],
+    );
+  }
+
+  private renderAssessmentReminderNotification(
+    event: OutboxEventRecord,
+  ): EmailMessage {
+    const payload = this.parseSlice4Payload(
+      assessmentReminderNotificationPayloadSchema,
+      event,
+    );
+    return this.slice4Message(
+      event,
+      payload,
+      "[Clario] Reminder: outstanding project assessment",
+      [
+        payload.recipient_type === "EXAMINER"
+          ? "You have an outstanding examiner assessment for a project assigned to you."
+          : `You have ${String(payload.outstanding_count)} outstanding student performance assessment(s) for a project you supervise.`,
+        "Sign in to Clario to complete the assessment.",
       ],
     );
   }
