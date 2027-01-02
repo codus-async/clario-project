@@ -35,6 +35,11 @@ import type { SharedDocumentService } from "./shared-document.service.js";
 import type { ExtensionService } from "./extension.service.js";
 import type { AssessmentStructureService } from "./assessment-structure.service.js";
 import type { ExaminerMaterialService } from "./examiner-material.service.js";
+import type { ExaminerAssessmentService } from "./examiner-assessment.service.js";
+import {
+  saveExaminerAssessmentDraftBodySchema,
+  submitExaminerAssessmentBodySchema,
+} from "./examiner-assessment.schemas.js";
 import {
   examinerProjectParamsSchema,
   listExaminerProjectsQuerySchema,
@@ -162,6 +167,8 @@ export interface WorkspaceController {
   overrideLatePenalty: RequestHandler;
   listExaminerProjects: RequestHandler;
   getExaminationPackage: RequestHandler;
+  saveExaminerAssessmentDraft: RequestHandler;
+  submitExaminerAssessment: RequestHandler;
 }
 
 /** Mandatory idempotency token (DAT-05): either documented header name. */
@@ -233,6 +240,7 @@ export function createWorkspaceController(deps: {
   latePenaltyService: LatePenaltyService;
   assessmentStructureService: AssessmentStructureService;
   examinerMaterialService: ExaminerMaterialService;
+  examinerAssessmentService: ExaminerAssessmentService;
 }): WorkspaceController {
   const downloadDocument: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -672,6 +680,32 @@ export function createWorkspaceController(deps: {
     );
   };
 
+  /** `PUT /examiner/projects/{id}/assessment/draft` (FR-185). */
+  const saveExaminerAssessmentDraft: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id } = getValidatedParams<ExaminerProjectParams>(req);
+    res.status(200).json(
+      await deps.examinerAssessmentService.saveDraft({
+        ...command,
+        projectId: project_id,
+        body: parseBody(saveExaminerAssessmentDraftBodySchema, req.body),
+      }),
+    );
+  };
+
+  /** `POST /examiner/projects/{id}/assessment/submit` (FR-187–FR-191). */
+  const submitExaminerAssessment: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id } = getValidatedParams<ExaminerProjectParams>(req);
+    res.status(200).json(
+      await deps.examinerAssessmentService.submit({
+        ...command,
+        projectId: project_id,
+        body: parseBody(submitExaminerAssessmentBodySchema, req.body),
+      }),
+    );
+  };
+
   return {
     downloadDocument,
     submitSubmission,
@@ -699,5 +733,7 @@ export function createWorkspaceController(deps: {
     overrideLatePenalty,
     listExaminerProjects,
     getExaminationPackage,
+    saveExaminerAssessmentDraft,
+    submitExaminerAssessment,
   };
 }

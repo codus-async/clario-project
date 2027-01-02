@@ -8,6 +8,7 @@ import {
   ExaminerAppointmentStatus,
   ProjectLifecycleStatus,
   ProjectType,
+  ResultApprovalStatus,
 } from "../enums/contracts.js";
 import {
   ASSESSMENT_MAX_CRITERIA_PER_COMPONENT,
@@ -315,4 +316,67 @@ export const examinationPackageDtoSchema = z.strictObject({
 });
 export type ExaminationPackageDto = z.infer<
   typeof examinationPackageDtoSchema
+>;
+
+/**
+ * Slice 6 Step 4 examiner assessment contracts (F-52–F-55,
+ * FR-178–FR-192, BR-17/BR-21). The examiner's OWN assessment only:
+ * supervisor/co-examiner scores, late penalties and supervisory
+ * feedback never serialise here, before or after submission.
+ * Scores are exact NUMERIC(10,4) strings; subtotals/total are
+ * computed server-side in integer ten-thousandths (FR-184/FR-186).
+ */
+export const EXAMINER_FEEDBACK_MIN_LENGTH = 20;
+export const EXAMINER_FEEDBACK_MAX_LENGTH = 5_000;
+export const EXAMINER_CRITERION_COMMENT_MAX_LENGTH = 2_000;
+export const ASSESSMENT_EDIT_REASON_MIN_LENGTH = 10;
+export const ASSESSMENT_EDIT_REASON_MAX_LENGTH = 500;
+
+export const examinerCriterionScoreDtoSchema = z.strictObject({
+  criterion_id: z.string().min(1).max(64),
+  awarded_score: assessmentMarksSchema,
+  max_marks: assessmentMarksSchema,
+  comment: z
+    .string()
+    .max(EXAMINER_CRITERION_COMMENT_MAX_LENGTH)
+    .nullable(),
+});
+export type ExaminerCriterionScoreDto = z.infer<
+  typeof examinerCriterionScoreDtoSchema
+>;
+
+export const examinerAssessmentDtoSchema = z.strictObject({
+  assessment_id: z.uuid(),
+  appointment_id: z.uuid(),
+  project_id: z.uuid(),
+  status: examinerAssessmentStatusSchema,
+  document_criterion_scores: z
+    .array(examinerCriterionScoreDtoSchema)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+  document_subtotal_score: assessmentMarksSchema,
+  document_max_marks: assessmentMarksSchema,
+  defence_criterion_scores: z
+    .array(examinerCriterionScoreDtoSchema)
+    .max(ASSESSMENT_MAX_CRITERIA_PER_COMPONENT),
+  defence_subtotal_score: assessmentMarksSchema,
+  defence_max_marks: assessmentMarksSchema,
+  examiner_total_score: assessmentMarksSchema,
+  examiner_max_marks: assessmentMarksSchema,
+  formal_examination_feedback: z
+    .string()
+    .max(EXAMINER_FEEDBACK_MAX_LENGTH)
+    .nullable(),
+  evaluated_final_submission_version_id: z.uuid().nullable(),
+  revision_number: z.number().int().min(1),
+  edit_reason: z
+    .string()
+    .max(ASSESSMENT_EDIT_REASON_MAX_LENGTH)
+    .nullable(),
+  result_approval_status: z.enum(ResultApprovalStatus),
+  submitted_at: isoDateTimeUtcSchema.nullable(),
+  last_edited_at: isoDateTimeUtcSchema.nullable(),
+  updated_at: isoDateTimeUtcSchema,
+});
+export type ExaminerAssessmentDto = z.infer<
+  typeof examinerAssessmentDtoSchema
 >;

@@ -1444,6 +1444,9 @@ describe("Slice 5 route classification (F-18, BR-25, Step 0 pins)", () => {
     // Slice 6 Step 3 (F-50): examiner material access.
     "/api/v1/examiner/projects",
     "/api/v1/examiner/projects/123/package",
+    // Slice 6 Step 4 (F-52–F-55): examiner assessment.
+    "/api/v1/examiner/projects/123/assessment/draft",
+    "/api/v1/examiner/projects/123/assessment/submit",
     "/api/v1/coordinator/late-penalties/123/override",
     "/api/v1/projects/123/milestones/456/submissions",
     "/api/v1/projects/123/submissions/456/review",

@@ -31,7 +31,12 @@ import type {
   UpdateAssessmentStructureCommand,
 } from "./assessment-structure.types.js";
 import type { WorkspaceDependencies } from "./document.service.js";
-import { normalizeDecimal4dp } from "./late-penalty-calculation.js";
+import { storedCriterionScoresSchema } from "./examiner-assessment.schemas.js";
+import {
+  formatTenThousandths,
+  normalizeDecimal4dp,
+  parseDecimalToTenThousandths,
+} from "./late-penalty-calculation.js";
 import type { WorkspaceCommandBase } from "./workspace.types.js";
 
 type Tx = Prisma.TransactionClient;
@@ -353,8 +358,8 @@ export class AssessmentStructureService {
       select: STRUCTURE_SELECT,
     });
     const locked =
-      row !== null &&
-      (row.is_locked || (await this.hasSubmittedAssessment(tx, scope)));
+      (row?.is_locked ?? false) ||
+      (await this.hasSubmittedAssessment(tx, scope));
     const defaults = ASSESSMENT_STRUCTURE_DEFAULTS;
     return {
       is_configured: row !== null,
@@ -409,8 +414,8 @@ export class AssessmentStructureService {
         const scope = await this.loadScope(tx, command, appointmentId);
         const row = await this.findStructure(tx, scope);
         const locked =
-          row !== null &&
-          (row.is_locked || (await this.hasSubmittedAssessment(tx, scope)));
+          (row?.is_locked ?? false) ||
+          (await this.hasSubmittedAssessment(tx, scope));
         return this.structureWire(scope, row, locked);
       },
     );
@@ -479,10 +484,8 @@ export class AssessmentStructureService {
         // Decision 20 carve-out: CLOSED writable, archived blocked.
         assertExaminationScopeWritable(scope);
         const existing = await this.findStructure(tx, scope);
-        const submitted =
-          existing !== null &&
-          (await this.hasSubmittedAssessment(tx, scope));
-        const locked = existing !== null && (existing.is_locked || submitted);
+        const submitted = await this.hasSubmittedAssessment(tx, scope);
+        const locked = submitted || (existing?.is_locked ?? false);
         const previous = this.structureWire(scope, existing, locked);
 
         const identical =
@@ -496,7 +499,21 @@ export class AssessmentStructureService {
         if (identical) {
           return previous;
         }
-        if (locked) {
+        // Submitted against unconfigured defaults: only a PUT
+        // identical to those defaults may create the (locked) row.
+        const identicalToDefaults =
+          existing === null &&
+          JSON.stringify({
+            ...this.snapshot(previous),
+            is_configured: true,
+            is_locked: locked,
+          }) ===
+            JSON.stringify({
+              is_configured: true,
+              is_locked: locked,
+              ...next,
+            });
+        if (locked && !identicalToDefaults) {
           throw new AppError(
             ERROR_CODES.ASSESSMENT_STRUCTURE_LOCKED,
             "Assessments have been submitted against this structure; it is locked against modification (FR-177).",
@@ -518,7 +535,7 @@ export class AssessmentStructureService {
           grade_scale_bands_jsonb: next.grade_scale_bands,
           supervisor_assessment_due_utc:
             dueUtc === null ? null : new Date(dueUtc),
-          is_locked: false,
+          is_locked: locked,
           updated_by_coordinator_id: command.actor.userId,
           updated_at: now,
         };
@@ -538,7 +555,10 @@ export class AssessmentStructureService {
                 data,
                 select: STRUCTURE_SELECT,
               });
-        const resulting = this.structureWire(scope, row, false);
+        const resulting = this.structureWire(scope, row, locked);
+        const invalidatedDraftCount = locked
+          ? 0
+          : await this.invalidateExaminerDrafts(tx, scope, next);
         await appendScopedAudit(this.deps.auditWriter.appendAuditRecord, tx, {
           institutionId: scope.institutionId,
           programmeId: scope.programmeId,
@@ -548,11 +568,127 @@ export class AssessmentStructureService {
           targetEntityType: "assessment_structure",
           targetEntityId: row.id,
           previousState: this.snapshot(previous),
-          resultingState: this.snapshot(resulting),
+          resultingState: {
+            ...this.snapshot(resulting),
+            invalidated_examiner_draft_count: invalidatedDraftCount,
+          },
           isConfidentialAcademicPayload: true,
         });
         return resulting;
       },
     );
+  }
+
+  /**
+   * Decision 3 (Step 4): a pre-submission structure edit invalidates
+   * examiner drafts scored against changed criteria. A component
+   * whose stored scores reference a removed criterion or exceed a
+   * lowered criterion max is cleared (scores + subtotal); the other
+   * component, formal feedback and the evaluated-version pin (while
+   * document scores remain) survive. Status falls back to PENDING
+   * when nothing scored remains. Published projects are excluded
+   * (BR-21 trigger); submitted assessments cannot exist here
+   * because submission locks the structure.
+   */
+  private async invalidateExaminerDrafts(
+    tx: Tx,
+    scope: CoordinatorScope,
+    next: {
+      examiner_document_criteria: AssessmentCriterionBody[];
+      examiner_defence_criteria: AssessmentCriterionBody[];
+    },
+  ): Promise<number> {
+    const drafts = await tx.examiner_assessments.findMany({
+      where: {
+        institution_id: scope.institutionId,
+        status: { in: ["PENDING", "DRAFT"] },
+        projects: {
+          programme_id: scope.programmeId,
+          academic_session_id: scope.academicSessionId,
+          result_approval_status: { not: "PUBLISHED" },
+        },
+      },
+      select: {
+        id: true,
+        document_criterion_scores_jsonb: true,
+        document_subtotal_score: true,
+        defence_criterion_scores_jsonb: true,
+        defence_subtotal_score: true,
+        formal_examination_feedback: true,
+      },
+    });
+    const conforms = (
+      value: unknown,
+      criteria: AssessmentCriterionBody[],
+    ): boolean => {
+      const parsed = storedCriterionScoresSchema.safeParse(value);
+      if (!parsed.success) return false;
+      const maxById = new Map(
+        criteria.map((c) => [
+          c.criterion_id,
+          parseDecimalToTenThousandths(c.max_marks),
+        ]),
+      );
+      return parsed.data.every((score) => {
+        const max = maxById.get(score.criterion_id);
+        return (
+          max !== undefined &&
+          parseDecimalToTenThousandths(score.awarded_score) <= max
+        );
+      });
+    };
+    let invalidated = 0;
+    for (const draft of drafts) {
+      const documentOk = conforms(
+        draft.document_criterion_scores_jsonb,
+        next.examiner_document_criteria,
+      );
+      const defenceOk = conforms(
+        draft.defence_criterion_scores_jsonb,
+        next.examiner_defence_criteria,
+      );
+      if (documentOk && defenceOk) continue;
+      const documentSubtotal = documentOk
+        ? normalizeDecimal4dp(draft.document_subtotal_score.toString())
+        : "0.0000";
+      const defenceSubtotal = defenceOk
+        ? normalizeDecimal4dp(draft.defence_subtotal_score.toString())
+        : "0.0000";
+      const documentScores = documentOk
+        ? storedCriterionScoresSchema.parse(
+            draft.document_criterion_scores_jsonb,
+          )
+        : [];
+      const defenceScores = defenceOk
+        ? storedCriterionScoresSchema.parse(
+            draft.defence_criterion_scores_jsonb,
+          )
+        : [];
+      await tx.examiner_assessments.update({
+        where: { id: draft.id },
+        data: {
+          document_criterion_scores_jsonb: documentScores,
+          document_subtotal_score: documentSubtotal,
+          defence_criterion_scores_jsonb: defenceScores,
+          defence_subtotal_score: defenceSubtotal,
+          examiner_total_score: formatTenThousandths(
+            parseDecimalToTenThousandths(documentSubtotal) +
+              parseDecimalToTenThousandths(defenceSubtotal),
+          ),
+          ...(documentScores.length === 0
+            ? { evaluated_final_submission_version_id: null }
+            : {}),
+          status:
+            documentScores.length === 0 &&
+            defenceScores.length === 0 &&
+            draft.formal_examination_feedback === null
+              ? "PENDING"
+              : "DRAFT",
+          updated_at: new Date(),
+        },
+      });
+      invalidated += 1;
+    }
+    return invalidated;
   }
 }
