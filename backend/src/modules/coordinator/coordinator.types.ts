@@ -63,7 +63,8 @@ export type ProjectRelationship =
   | "GROUP_MEMBER"
   | "DESIGNATED_SUBMITTER"
   | "ASSIGNED_SUPERVISOR"
-  | "COORDINATOR_OF_SCOPE";
+  | "COORDINATOR_OF_SCOPE"
+  | "ASSIGNED_EXAMINER";
 
 /** One project's identity and scope, as loaded for authorization. */
 export interface ProjectAccessProject {
@@ -88,4 +89,6 @@ export interface ProjectAccess {
   studentRegistrationId: string | null;
   /** The project's group, when a GROUP project the caller belongs to. */
   groupId: string | null;
+  /** The ACTIVE examiner appointment, when ASSIGNED_EXAMINER (SEC-13). */
+  examinerAppointmentId: string | null;
 }

@@ -24,6 +24,7 @@ import {
 } from "./coordinator-scope.js";
 import type { CoordinatorDependencies } from "./deps.js";
 import { loadProjectAccess } from "./project-access.js";
+import { serializeDefenceSchedule } from "./defence-schedule.serializer.js";
 import type {
   CoordinatorProgressMonitoringCommand,
   CoordinatorProgressMonitoringResult,
@@ -70,8 +71,9 @@ type Tx = Prisma.TransactionClient;
  * (72h due-soon, decision 9) so reads stay correct before the Step 8
  * scheduler sets flags. Shared working drafts are counted in the group
  * ledger but never count as formal submission (FR-127/AC-F38-02).
- * Defence schedule / published result are present-but-null until those
- * slices; no other member's individual scores serialise (FR-121).
+ * Defence schedule is live (F-49, venue/instructions redacted for the
+ * coordinator variant); published result present-but-null until that
+ * slice; no other member's individual scores serialise (FR-121).
  * Cohort-scale in-memory filtering/pagination, as topic monitoring.
  */
 
@@ -874,6 +876,25 @@ export class WorkspaceProgressService {
           );
         }
         const { summary } = assembled;
+        const defenceRow = await tx.defence_schedules.findFirst({
+          where: {
+            institution_id: command.institutionId,
+            project_id: command.projectId,
+          },
+          select: {
+            id: true,
+            project_id: true,
+            panel_id: true,
+            defence_date: true,
+            start_time_utc: true,
+            end_time_utc: true,
+            venue_location: true,
+            instructions_notes: true,
+            status: true,
+            created_at: true,
+            updated_at: true,
+          },
+        });
         return {
           project_id: summary.project_id,
           institution_id: command.institutionId,
@@ -917,7 +938,15 @@ export class WorkspaceProgressService {
           milestones: summary.milestones,
           submission_ledger: summary.milestones,
           pending_actions: summary.pending_actions,
-          defence_schedule: null,
+          defence_schedule:
+            defenceRow === null
+              ? null
+              : serializeDefenceSchedule(
+                  defenceRow,
+                  assembled.institutionTimezone,
+                  [],
+                  { redactVenueAndInstructions: metadataOnly },
+                ),
           published_result: null,
           latest_activity_at: summary.latest_activity_at,
         };

@@ -37,6 +37,15 @@ type Tx = Prisma.TransactionClient;
  * - Coordinator: the loaded appointment scope's programme/session must
  *   match the project's (BR-03); the caller passes the
  *   `loadCoordinatorScope` result, never client-supplied scope.
+ * - Examiner (SEC-13, F-50): the ACTIVE `examiner_appointments` row,
+ *   but ONLY when the caller opts in via `includeExaminer` — the
+ *   examination package and the F-77 final-document download. Every
+ *   other surface (workspace, topic, versions, discussions,
+ *   extensions, shared docs, roster) resolves without the opt-in, so
+ *   an appointed examiner is denied there exactly like an unassigned
+ *   user (BR-17 blindness: no intermediate drafts or supervisory
+ *   feedback, AC-F77-03). Removal flips the row off ACTIVE, so access
+ *   ends immediately (AC-F50-03).
  * - IA/PA and every other role: no relationship, denied. (PEP
  *   confidentiality already blocks IA/PA on academic subroutes; this is
  *   the defence-in-depth denial on metadata-shaped routes, decision 14.)
@@ -52,12 +61,18 @@ export interface LoadProjectAccessInput {
   activeRole: RoleCode;
   /** Required when `activeRole` is PROJECT_COORDINATOR (BR-03). */
   coordinatorScope?: CoordinatorScope;
+  /**
+   * Opt-in examiner relationship (SEC-13): only the F-50 package and
+   * F-77 final-document download pass this. Default false keeps every
+   * blindness surface examiner-denied (BR-17).
+   */
+  includeExaminer?: boolean;
 }
 
 function accessDenied(): AppError {
   return new AppError(
     ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
-    "This project is outside your assignment scope (SEC-11, SEC-12).",
+    "This project is outside your assignment scope (SEC-11, SEC-12, SEC-13).",
   );
 }
 
@@ -114,6 +129,7 @@ export async function loadProjectAccess(
     isDesignatedSubmitter: false,
     studentRegistrationId: null,
     groupId: null,
+    examinerAppointmentId: null,
   };
 
   switch (input.activeRole) {
@@ -187,6 +203,42 @@ export async function loadProjectAccess(
         throw accessDenied();
       }
       return { ...base, relationship: "COORDINATOR_OF_SCOPE" };
+    }
+    case RoleCode.PROJECT_EXAMINER: {
+      if (input.includeExaminer !== true) {
+        throw accessDenied();
+      }
+      const appointment = await tx.examiner_appointments.findFirst({
+        where: {
+          institution_id: input.institutionId,
+          project_id: project.id,
+          examiner_user_id: input.userId,
+          status: "ACTIVE",
+        },
+        select: { id: true },
+      });
+      if (appointment === null) {
+        throw accessDenied();
+      }
+      // BR-16 backstop: a current/former supervisor can never examine
+      // (appointment trigger + service pre-check enforce this; if the
+      // data ever disagrees, access fails closed).
+      const supervision = await tx.project_supervision_history.findFirst({
+        where: {
+          institution_id: input.institutionId,
+          project_id: project.id,
+          supervisor_user_id: input.userId,
+        },
+        select: { id: true },
+      });
+      if (supervision !== null) {
+        throw accessDenied();
+      }
+      return {
+        ...base,
+        relationship: "ASSIGNED_EXAMINER",
+        examinerAppointmentId: appointment.id,
+      };
     }
     default:
       throw accessDenied();

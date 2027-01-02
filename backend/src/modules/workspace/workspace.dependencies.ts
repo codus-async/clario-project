@@ -20,6 +20,7 @@ import {
 } from "./document.service.js";
 import { ExtensionService } from "./extension.service.js";
 import { AssessmentStructureService } from "./assessment-structure.service.js";
+import { ExaminerMaterialService } from "./examiner-material.service.js";
 import { LatePenaltyService } from "./late-penalty.service.js";
 import { ReviewService } from "./review.service.js";
 import { SharedDocumentService } from "./shared-document.service.js";
@@ -30,6 +31,7 @@ import {
   createCoordinatorExtensionsRouter,
   createCoordinatorLatePenaltiesRouter,
   createDocumentsRouter,
+  createExaminerMaterialRouter,
   createGroupSharedDocumentsRouter,
   createProjectExtensionsRouter,
   createProjectSubmissionsRouter,
@@ -124,6 +126,11 @@ export const assessmentStructureService = new AssessmentStructureService({
   dependencies: workspaceDependencies,
 });
 
+export const examinerMaterialService = new ExaminerMaterialService({
+  dependencies: workspaceDependencies,
+  assessmentStructureService,
+});
+
 /** F-79/F-80 sweep, run by the worker process (Step 8). */
 export const deadlineSchedulerService = new DeadlineSchedulerService({
   listInstitutions: () =>
@@ -143,6 +150,7 @@ const workspaceController = createWorkspaceController({
   extensionService,
   latePenaltyService,
   assessmentStructureService,
+  examinerMaterialService,
 });
 
 export const documentsRouter = createDocumentsRouter(workspaceController);
@@ -159,3 +167,6 @@ export const coordinatorLatePenaltiesRouter =
 
 export const coordinatorAssessmentStructureRouter =
   createCoordinatorAssessmentStructureRouter(workspaceController);
+
+export const examinerMaterialRouter =
+  createExaminerMaterialRouter(workspaceController);

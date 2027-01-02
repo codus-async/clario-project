@@ -181,7 +181,14 @@ function assertUploadAuthority(
  * (decision 6), IA/PA blocked by PEP + no relationship, former
  * supervisor revoked via ACTIVE history, `PENDING_SCAN`/
  * `REJECTED_INFECTED` never downloadable, denied attempts audited
- * (FR-268) in a transaction that commits before the denial is thrown.
+ * (FR-268) and granted downloads audited `DOCUMENT_DOWNLOADED`/
+ * `SUCCESS` in a transaction that commits before the denial is
+ * thrown / bytes are streamed. An appointed examiner (SEC-13,
+ * F-50) may retrieve ONLY the approved final version — the FR-107
+ * examination document: intermediate milestone drafts, earlier
+ * (unapproved) final versions and supervisor feedback attachments
+ * are denied (AC-F77-03, BR-17); a removed examiner has no ACTIVE
+ * appointment and is denied immediately (AC-F50-03).
  */
 export class DocumentService {
   private readonly deps: WorkspaceDependencies;
@@ -198,6 +205,7 @@ export class DocumentService {
       appointmentId: string | null;
     },
     projectId: string,
+    options: { includeExaminer?: boolean } = {},
   ): Promise<ProjectAccess> {
     let coordinatorScope: CoordinatorScope | undefined;
     if (command.actor.activeRole === RoleCode.PROJECT_COORDINATOR) {
@@ -219,6 +227,7 @@ export class DocumentService {
       userId: command.actor.userId,
       activeRole: command.actor.activeRole,
       ...(coordinatorScope !== undefined ? { coordinatorScope } : {}),
+      ...(options.includeExaminer === true ? { includeExaminer: true } : {}),
     });
   }
 
@@ -489,7 +498,9 @@ export class DocumentService {
 
         let access: ProjectAccess;
         try {
-          access = await this.resolveAccess(tx, command, row.project_id);
+          access = await this.resolveAccess(tx, command, row.project_id, {
+            includeExaminer: true,
+          });
         } catch (error) {
           await this.auditDownload(tx, command, row, null, "DENIED");
           return {
@@ -516,6 +527,21 @@ export class DocumentService {
               "Coordinators monitor project metadata only and cannot download academic documents (BR-26).",
             ),
           };
+        }
+
+        if (access.relationship === "ASSIGNED_EXAMINER") {
+          const isExaminationDocument =
+            await this.isApprovedFinalVersionObject(tx, command, row, access);
+          if (!isExaminationDocument) {
+            await this.auditDownload(tx, command, row, access, "DENIED");
+            return {
+              kind: "denied",
+              error: new AppError(
+                ERROR_CODES.OUT_OF_ASSIGNMENT_SCOPE,
+                "Examiners may retrieve only the approved final examination document for an assigned project (SEC-13, BR-17).",
+              ),
+            };
+          }
         }
 
         if (row.malware_scan_status !== "CLEAN") {
@@ -545,6 +571,53 @@ export class DocumentService {
       throw outcome.error;
     }
     return outcome.download;
+  }
+
+  /**
+   * FR-107/AC-F77-03: the object is the storage object of the
+   * approved version of the project's FINAL_SUBMISSION milestone
+   * state — not merely any FINAL_PROJECT_SUBMISSION-category upload
+   * (earlier unapproved final versions stay examiner-invisible).
+   */
+  private async isApprovedFinalVersionObject(
+    tx: Tx,
+    command: DownloadDocumentCommand,
+    row: StorageObjectRow,
+    access: ProjectAccess,
+  ): Promise<boolean> {
+    if (row.document_category !== DocumentCategory.FINAL_PROJECT_SUBMISSION) {
+      return false;
+    }
+    const finalMilestone = await tx.programme_milestones.findFirst({
+      where: {
+        institution_id: command.institutionId,
+        programme_id: access.project.programmeId,
+        academic_session_id: access.project.academicSessionId,
+        milestone_type: "FINAL_SUBMISSION",
+      },
+      select: { id: true },
+    });
+    if (finalMilestone === null) return false;
+    const state = await tx.project_milestone_states.findFirst({
+      where: {
+        institution_id: command.institutionId,
+        project_id: row.project_id,
+        milestone_id: finalMilestone.id,
+      },
+      select: { approved_version_id: true },
+    });
+    if (state?.approved_version_id == null) return false;
+    const version = await tx.submission_versions.findFirst({
+      where: {
+        id: state.approved_version_id,
+        institution_id: command.institutionId,
+        project_id: row.project_id,
+        milestone_id: finalMilestone.id,
+        review_decision: "APPROVED",
+      },
+      select: { storage_object_id: true },
+    });
+    return version?.storage_object_id === row.id;
   }
 
   private async auditDownload(
