@@ -26,6 +26,7 @@ import {
 } from "./assessment-structure.schemas.js";
 import type {
   AssessmentStructureWire,
+  ExaminerAssessmentStructureWire,
   GetAssessmentStructureCommand,
   UpdateAssessmentStructureCommand,
 } from "./assessment-structure.types.js";
@@ -181,7 +182,11 @@ export class AssessmentStructureService {
   /** FR-177: any formally submitted assessment in scope locks the structure. */
   private async hasSubmittedAssessment(
     tx: Tx,
-    scope: CoordinatorScope,
+    scope: {
+      institutionId: string;
+      programmeId: string;
+      academicSessionId: string;
+    },
   ): Promise<boolean> {
     const projectScope = {
       programme_id: scope.programmeId,
@@ -320,6 +325,76 @@ export class AssessmentStructureService {
       examiner_defence_criteria: wire.examiner_defence_criteria,
       grade_scale_bands: wire.grade_scale_bands,
       supervisor_assessment_due_utc: wire.supervisor_assessment_due_utc,
+    };
+  }
+
+  /**
+   * F-50 examiner rubric subset for one Programme+Session, read
+   * inside the caller's tenant transaction (the examiner package
+   * service has already authorised the ACTIVE appointment).
+   * Unconfigured scopes read the approved defaults, exactly like
+   * the coordinator surface; supervisor criteria/maxima are never
+   * included (BR-17 blindness).
+   */
+  async getExaminerStructure(
+    tx: Tx,
+    scope: {
+      institutionId: string;
+      programmeId: string;
+      academicSessionId: string;
+    },
+  ): Promise<ExaminerAssessmentStructureWire> {
+    const row = await tx.assessment_structures.findFirst({
+      where: {
+        institution_id: scope.institutionId,
+        programme_id: scope.programmeId,
+        academic_session_id: scope.academicSessionId,
+      },
+      select: STRUCTURE_SELECT,
+    });
+    const locked =
+      row !== null &&
+      (row.is_locked || (await this.hasSubmittedAssessment(tx, scope)));
+    const defaults = ASSESSMENT_STRUCTURE_DEFAULTS;
+    return {
+      is_configured: row !== null,
+      is_locked: locked,
+      total_max_marks:
+        row === null
+          ? defaults.totalMaxMarks
+          : normalizeDecimal4dp(row.total_max_marks.toString()),
+      examiner_document_max_marks:
+        row === null
+          ? defaults.examinerDocumentMaxMarks
+          : normalizeDecimal4dp(row.examiner_document_max_marks.toString()),
+      examiner_defence_max_marks:
+        row === null
+          ? defaults.examinerDefenceMaxMarks
+          : normalizeDecimal4dp(row.examiner_defence_max_marks.toString()),
+      pass_mark_threshold:
+        row === null
+          ? defaults.passMarkThreshold
+          : normalizeDecimal4dp(row.pass_mark_threshold.toString()),
+      examiner_document_criteria:
+        row === null
+          ? defaultCriterion(
+              "examiner-document",
+              "Examiner document assessment",
+              defaults.examinerDocumentMaxMarks,
+            )
+          : this.parseCriteria(row.examiner_document_criteria_jsonb),
+      examiner_defence_criteria:
+        row === null
+          ? defaultCriterion(
+              "examiner-defence",
+              "Examiner defence assessment",
+              defaults.examinerDefenceMaxMarks,
+            )
+          : this.parseCriteria(row.examiner_defence_criteria_jsonb),
+      grade_scale_bands:
+        row === null
+          ? DEFAULT_BANDS
+          : this.parseBands(row.grade_scale_bands_jsonb),
     };
   }
 

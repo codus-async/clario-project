@@ -34,6 +34,13 @@ import type { SubmissionService } from "./submission.service.js";
 import type { SharedDocumentService } from "./shared-document.service.js";
 import type { ExtensionService } from "./extension.service.js";
 import type { AssessmentStructureService } from "./assessment-structure.service.js";
+import type { ExaminerMaterialService } from "./examiner-material.service.js";
+import {
+  examinerProjectParamsSchema,
+  listExaminerProjectsQuerySchema,
+  type ExaminerProjectParams,
+  type ListExaminerProjectsQuery,
+} from "./examiner-material.schemas.js";
 import { updateAssessmentStructureBodySchema } from "./assessment-structure.schemas.js";
 import type { LatePenaltyService } from "./late-penalty.service.js";
 import {
@@ -111,6 +118,8 @@ function requireWorkspaceActor(req: Request): WorkspaceCommandBase {
 }
 
 export {
+  examinerProjectParamsSchema,
+  listExaminerProjectsQuerySchema,
   coordinatorExtensionParamsSchema,
   coordinatorLatePenaltyParamsSchema,
   groupDocumentParamsSchema,
@@ -151,6 +160,8 @@ export interface WorkspaceController {
   getLatePenaltyPolicy: RequestHandler;
   updateLatePenaltyPolicy: RequestHandler;
   overrideLatePenalty: RequestHandler;
+  listExaminerProjects: RequestHandler;
+  getExaminationPackage: RequestHandler;
 }
 
 /** Mandatory idempotency token (DAT-05): either documented header name. */
@@ -221,6 +232,7 @@ export function createWorkspaceController(deps: {
   extensionService: ExtensionService;
   latePenaltyService: LatePenaltyService;
   assessmentStructureService: AssessmentStructureService;
+  examinerMaterialService: ExaminerMaterialService;
 }): WorkspaceController {
   const downloadDocument: RequestHandler = async (req, res) => {
     const command = requireWorkspaceActor(req);
@@ -637,6 +649,29 @@ export function createWorkspaceController(deps: {
     );
   };
 
+  /** `GET /examiner/projects` (FR-169, ACTIVE appointments only). */
+  const listExaminerProjects: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    res.status(200).json(
+      await deps.examinerMaterialService.listProjects({
+        ...command,
+        query: getValidatedQuery<ListExaminerProjectsQuery>(req),
+      }),
+    );
+  };
+
+  /** `GET /examiner/projects/{project_id}/package` (FR-170/FR-171). */
+  const getExaminationPackage: RequestHandler = async (req, res) => {
+    const command = requireWorkspaceActor(req);
+    const { project_id } = getValidatedParams<ExaminerProjectParams>(req);
+    res.status(200).json(
+      await deps.examinerMaterialService.getPackage({
+        ...command,
+        projectId: project_id,
+      }),
+    );
+  };
+
   return {
     downloadDocument,
     submitSubmission,
@@ -662,5 +697,7 @@ export function createWorkspaceController(deps: {
     getLatePenaltyPolicy,
     updateLatePenaltyPolicy,
     overrideLatePenalty,
+    listExaminerProjects,
+    getExaminationPackage,
   };
 }

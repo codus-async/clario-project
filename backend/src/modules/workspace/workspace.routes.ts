@@ -6,6 +6,8 @@ import {
 } from "../../middleware/request-validation.js";
 import { createDocumentUploadMiddleware } from "../../infrastructure/storage/document-upload.js";
 import {
+  examinerProjectParamsSchema,
+  listExaminerProjectsQuerySchema,
   coordinatorExtensionParamsSchema,
   coordinatorLatePenaltyParamsSchema,
   groupDocumentParamsSchema,
@@ -233,5 +235,30 @@ export function createCoordinatorAssessmentStructureRouter(
   const router: Router = Router();
   router.get("/assessment-structure", controller.getAssessmentStructure);
   router.put("/assessment-structure", controller.updateAssessmentStructure);
+  return router;
+}
+
+/**
+ * Examiner material access routes (F-50, Slice 6 Step 3), mounted
+ * at `/api/v1/examiner`. The prefix is PEP-confidential (classified
+ * Slice 4 Step 0), so IA/PA are denied before any handler; the
+ * service re-checks the ACTIVE appointment on every request
+ * (SEC-13) and the package serializer is blindness-pinned (BR-17).
+ * Read-only: no mutation route exists (FR-171).
+ */
+export function createExaminerMaterialRouter(
+  controller: WorkspaceController,
+): Router {
+  const router: Router = Router();
+  router.get(
+    "/projects",
+    createQueryValidator(listExaminerProjectsQuerySchema),
+    controller.listExaminerProjects,
+  );
+  router.get(
+    "/projects/:project_id/package",
+    createParamsValidator(examinerProjectParamsSchema),
+    controller.getExaminationPackage,
+  );
   return router;
 }

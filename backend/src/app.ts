@@ -26,6 +26,7 @@ import {
   coordinatorExtensionsRouter,
   coordinatorLatePenaltiesRouter,
   documentsRouter,
+  examinerMaterialRouter,
   groupSharedDocumentsRouter,
   projectExtensionsRouter,
   projectSubmissionsRouter,
@@ -91,6 +92,9 @@ export function createApp(): Express {
   app.use("/api/v1/documents", documentsRouter);
   // Slice 5 Step 5 (F-37): shared group documents, PEP-confidential.
   app.use("/api/v1/groups", groupSharedDocumentsRouter);
+  // Slice 6 Step 3 (F-50): examiner assigned projects + package,
+  // PEP-confidential prefix (IA/PA denied), ACTIVE-appointment only.
+  app.use("/api/v1/examiner", examinerMaterialRouter);
 
   app.use(errorHandler);
 
